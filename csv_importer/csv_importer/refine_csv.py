@@ -248,6 +248,39 @@ def _flatten_multirow_header(raw_data: list) -> list:
     return [new_header, *rows]
 
 
+def _flatten_two_row_header(raw_data: list) -> list:
+    """
+    Merges the two header rows of files like dzi-2021 into a single header
+    row. In such files the first header row contains the generic metric
+    names 'Брой' (count) and 'Ср.успех' (average score) repeated for each
+    subject, while the second row carries the subject abbreviation of each
+    column. The result uses the canonical column names:
+    'Бр. БЕЛ З', 'Ср.усп. БЕЛ З', ...
+    Columns whose subject is not a known examination subject (e.g. the
+    '2ДЗИ' and 'общо' totals) are dropped together with their data.
+    """
+    header, subject_row, *rows = raw_data
+    metric_map = {'Брой': 'Бр.', 'Ср.успех': 'Ср.усп.'}
+    known_subjects = {
+        raw_str
+        for item in get_default_subjects()
+        for raw_str in item.raw_strings()
+    }
+    new_header = []
+    keep_idx = []
+    for i, (metric, subject) in enumerate(zip(header, subject_row)):
+        metric = str(metric).replace('\n', ' ').strip()
+        subject = str(subject).replace('\n', ' ').strip()
+        if metric in _SCHOOL_HEADER_NAMES:
+            new_header.append(metric)
+            keep_idx.append(i)
+        elif metric in metric_map and subject.lower() in known_subjects:
+            new_header.append(f'{metric_map[metric]} {subject} З')
+            keep_idx.append(i)
+    new_rows = [[row[i] for i in keep_idx] for row in rows]
+    return [new_header, *new_rows]
+
+
 def _normalize_subject_column_name(name: str) -> str:
     """
     Some files (e.g. dzi-2022) have inconsistently spaced subject column
@@ -269,21 +302,30 @@ def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     """
     Loads an input file as json into a polars dataframe.
     The first line is treated as column names.
-    Files with three header rows (e.g. dzi-2023) are flattened to a
-    single header row first. Any other number of header rows besides
-    one and three is rejected with an error.
+    Files with two or three header rows (e.g. dzi-2021, dzi-2023) are
+    flattened to a single header row first. Any other number of header
+    rows besides one, two and three is rejected with an error.
     """
     with open(input_file, 'rt') as f:
         raw_data = json.load(f)
 
+    # some files (e.g. dzi-2021) contain a BOM character inside the first
+    # header cell - remove it
+    raw_data[0] = [
+        h.replace('\ufeff', '') if isinstance(h, str) else h
+        for h in raw_data[0]
+    ]
+
     header_rows_count = _count_header_rows(raw_data)
     if header_rows_count == 3:
         raw_data = _flatten_multirow_header(raw_data)
+    elif header_rows_count == 2:
+        raw_data = _flatten_two_row_header(raw_data)
     elif header_rows_count != 1:
         raise ValueError(
             f'File {input_file} has {header_rows_count} header rows. '
-            'Supported are 1 header row (newer files) and 3 header rows '
-            '(e.g. dzi-2023).'
+            'Supported are 1 header row (newer files), 2 header rows '
+            '(e.g. dzi-2021) and 3 header rows (e.g. dzi-2023).'
         )
 
     header, *rows = raw_data
@@ -460,6 +502,16 @@ def _beautify_place_column(input_df: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _normalize_school_id(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Some files (e.g. dzi-2021) contain whitespace inside the school
+    administrative id ('102 015') - remove it.
+    """
+    return input_df.with_columns(
+        pl.col(C_SCHOOL_ID).cast(pl.String).str.replace_all(r'\s', '').alias(C_SCHOOL_ID)
+    )
+
+
 def _refine_data(input_df: pl.DataFrame) -> pl.DataFrame:
     """
     The input_df is assumed to be the raw dataframe after the raw json was
@@ -469,6 +521,7 @@ def _refine_data(input_df: pl.DataFrame) -> pl.DataFrame:
     """
 
     input_df = _rename_school_columns(input_df)
+    input_df = _normalize_school_id(input_df)
     input_df = _fill_empty_mun_and_place(input_df)
     input_df = _fill_school_id_special_cases(input_df)
     input_df = _unify_foreign_region(input_df)

@@ -464,12 +464,12 @@ def test_load_json_to_dataframe_three_row_header_scores(tmp_path: Path) -> None:
     assert set(expanded['level']) == {'', 'Б1'}
 
 
-@pytest.mark.parametrize('extra_header_rows', [1, 3])
+@pytest.mark.parametrize('extra_header_rows', [3, 4])
 def test_load_json_to_dataframe_unsupported_header_rows_count_raises(
     tmp_path: Path, extra_header_rows: int
 ) -> None:
-    # 1 extra row -> 2 header rows, 3 extra rows -> 4 header rows;
-    # both are unsupported and must fail with a clear message
+    # 3 or 4 extra rows -> 4 or 5 header rows; both are unsupported and
+    # must fail with a clear message
     header = [
         'Област', 'Община', 'Населено място', 'Училище', 'Код по Админ',
         'БЕЛ(ООП)', '',
@@ -484,6 +484,57 @@ def test_load_json_to_dataframe_unsupported_header_rows_count_raises(
 
     with pytest.raises(ValueError, match=f'has {extra_header_rows + 1} header rows'):
         load_json_to_dataframe(str(json_file))
+
+
+def test_load_json_to_dataframe_flattens_two_row_header(tmp_path: Path) -> None:
+    # dzi-2021 style: two header rows - generic metric names (Брой/Ср.успех)
+    # in the first row, subject abbreviations in the second; the first
+    # header cell contains a BOM; school id contains a space; scores use
+    # comma decimals; 'общо' totals column is not an examination subject
+    header = [
+        '\ufeffОбласт', 'Община', 'Населено място', 'Код по Админ', 'Училище',
+        'Брой', 'Ср.успех', 'Брой', 'Ср.успех', 'Брой', 'Ср.успех',
+    ]
+    subject_row = ['', '', '', '', '', 'БЕЛ', 'БЕЛ', 'МАТ', 'МАТ', 'общо', 'общо']
+    rows = [
+        ['София', 'Столична', 'София', '102 004', 'СМГ', '5', '5,50', '3', '4,42', '8', '4,96'],
+        ['Пловдив', 'Пловдив', 'Пловдив', '105201', 'ПГ', '0', '0,00', '7', '6,00', '7', '6,00'],
+    ]
+    json_file = tmp_path / 'dzi-2021-test.json'
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump([header, subject_row, *rows], f, ensure_ascii=False)
+
+    raw_data = load_json_to_dataframe(str(json_file))
+
+    # BOM stripped, 'общо' column dropped, metadata row dropped
+    assert raw_data.columns == [
+        C_REGION, C_MUN, C_PLACE, C_SCHOOL_ID, C_SCHOOL_NAME,
+        'Бр. БЕЛ З', 'Ср.усп. БЕЛ З', 'Бр. МАТ З', 'Ср.усп. МАТ З',
+    ]
+    assert raw_data.height == 2
+    # space removed from the school id
+    assert raw_data[C_SCHOOL_ID].to_list() == ['102004', '105201']
+
+    result = extract_scores_dataframe(raw_data)
+    assert set(result['subject']) == {'БЕЛ', 'МАТ'}
+    assert set(result['examination_type']) == {'З'}
+    # comma decimals normalized, zero-score rows removed
+    assert sorted(result['score'].to_list()) == ['4.42', '5.50', '6.00']
+
+
+def test_refine_data_normalizes_school_id() -> None:
+    # dzi-2021 style: whitespace inside the school administrative id
+    input_df = pl.DataFrame({
+        'Област': ['София'],
+        'Община': ['Столична'],
+        'Населено място': ['София'],
+        'Училище': ['СМГ'],
+        'Код по Админ': ['102 004'],
+    })
+
+    result = _refine_data(input_df)
+
+    assert result.row(0, named=True)[C_SCHOOL_ID] == '102004'
 
 
 def test_load_json_to_dataframe_normalizes_subject_column_names(tmp_path: Path) -> None:
