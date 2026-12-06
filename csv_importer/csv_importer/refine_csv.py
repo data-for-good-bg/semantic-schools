@@ -281,14 +281,47 @@ def _flatten_two_row_header(raw_data: list) -> list:
     return [new_header, *new_rows]
 
 
+# legacy subject-first column names (dzi-2017..2019): the metric comes
+# last ('БЕЛ Брой', 'БЕЛ Ср.успех', 'БЕЛ Бр.', 'БЕЛ Ср.Усп') - mapped to
+# the canonical metric names
+_LEGACY_METRIC_MAP = {
+    'брой': 'Бр.',
+    'бр.': 'Бр.',
+    'ср.успех': 'Ср.усп.',
+    'ср.усп.': 'Ср.усп.',
+    'ср.усп': 'Ср.усп.',
+}
+
+
 def _normalize_subject_column_name(name: str) -> str:
     """
-    Some files (e.g. dzi-2022) have inconsistently spaced subject column
-    names like 'Ср.усп. ИТ(ПП)З' (missing space before the examination
-    type) or 'Бр. ФЕ(ПП)  B2-З' (double space). Normalizes them to the
-    canonical single-space form: 'Ср.усп. ИТ(ПП) З', 'Бр. ФЕ(ПП) B2-З'.
+    Normalizes subject column names to the canonical metric-first form
+    'Бр. БЕЛ(ООП) З', 'Ср.усп. АЕ(ПП) B1-З', ...
+
+    Handles two legacy variants:
+    * dzi-2017..2019 subject-first names: 'БЕЛ Брой' -> 'Бр. БЕЛ З',
+      'БЕЛ Ср.успех' / 'БЕЛ Ср.Усп' -> 'Ср.усп. БЕЛ З'
+      (these files are always the mandatory 'З' session)
+    * dzi-2022 metric-first names with inconsistent spacing:
+      'Ср.усп. ИТ(ПП)З' -> 'Ср.усп. ИТ(ПП) З', 'Бр. ФЕ(ПП)  B2-З' ->
+      'Бр. ФЕ(ПП) B2-З'
+
     Non-subject columns are returned unchanged.
     """
+    legacy = re.match(
+        r'^(.+?)[ ]?(' + '|'.join(_LEGACY_METRIC_MAP) + r')$',
+        name,
+        re.IGNORECASE,
+    )
+    if legacy:
+        subject = legacy.group(1)
+        # aggregated non-subject columns (2ДЗИ, общо) are left unchanged,
+        # so that they are not picked up as subject columns downstream
+        if subject.lower() in SUBJECTS_TO_REMOVE:
+            return name
+        metric = _LEGACY_METRIC_MAP[legacy.group(2).lower()]
+        return f'{metric} {subject} З'
+
     if not (name.startswith('Бр.') or name.startswith('Ср.усп.')):
         return name
     # collapse runs of spaces into a single space
@@ -310,9 +343,10 @@ def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
         raw_data = json.load(f)
 
     # some files (e.g. dzi-2021) contain a BOM character inside the first
-    # header cell - remove it
+    # header cell, dzi-2019 additionally wraps it in double quotes
+    # ('﻿"﻿Област"') - remove both
     raw_data[0] = [
-        h.replace('\ufeff', '') if isinstance(h, str) else h
+        h.replace('\ufeff', '').replace('"', '') if isinstance(h, str) else h
         for h in raw_data[0]
     ]
 

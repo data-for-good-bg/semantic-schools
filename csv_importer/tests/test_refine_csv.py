@@ -563,6 +563,56 @@ def test_load_json_to_dataframe_normalizes_subject_column_names(tmp_path: Path) 
     assert set(expanded['level']) == {'', 'Б2'}
 
 
+@pytest.mark.parametrize(
+    'header, row, expected_subject_columns',
+    [
+        # dzi-2019 style: quoted BOM cell, subject-first 'БЕЛ Брой'/'БЕЛ Ср.успех'
+        (
+            ['\ufeff"\ufeffОбласт"', 'Община', 'Населено място', 'Код по Админ', 'Училище',
+             'БЕЛ Брой', 'БЕЛ Ср.успех', 'МАТ Брой', 'МАТ Ср.успех'],
+            ['София', 'Столична', 'София', '102 004', 'СМГ', '5', '5,50', '3', '4,42'],
+            ['Бр. БЕЛ З', 'Ср.усп. БЕЛ З', 'Бр. МАТ З', 'Ср.усп. МАТ З'],
+        ),
+        # dzi-2017 style: subject-first 'БЕЛ Бр.'/'БЕЛ Ср.Усп' variants,
+        # missing space variant 'РЕСр.успех', aggregated '2ДЗИ' column dropped
+        (
+            ['\ufeffОбласт', 'Община', 'Населено място', 'Код по Админ', 'Училище',
+             'БЕЛ Бр.', 'БЕЛ Ср.Усп', 'РЕ Брой', 'РЕСр.успех', '2ДЗИ Брой'],
+            ['София', 'Столична', 'София', '102 004', 'СМГ', '5', '5,50', '2', '4,42', '7'],
+            ['Бр. БЕЛ З', 'Ср.усп. БЕЛ З', 'Бр. РЕ З', 'Ср.усп. РЕ З'],
+        ),
+    ],
+)
+def test_load_json_to_dataframe_legacy_subject_first_columns(
+    tmp_path: Path, header: list, row: list, expected_subject_columns: list
+) -> None:
+    rows = [row]
+    json_file = tmp_path / 'dzi-old-test.json'
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump([header, *rows], f, ensure_ascii=False)
+
+    raw_data = load_json_to_dataframe(str(json_file))
+
+    # the aggregated '2ДЗИ' column is kept in the frame but not rewritten
+    # to a subject column, so it is ignored during score extraction
+    assert raw_data.columns == [
+        C_REGION, C_MUN, C_PLACE, C_SCHOOL_ID, C_SCHOOL_NAME,
+        *expected_subject_columns,
+        *(['2ДЗИ Брой'] if '2ДЗИ Брой' in header else []),
+    ]
+    # BOM and quotes stripped, space removed from the school id
+    assert raw_data.row(0, named=True)[C_SCHOOL_ID] == '102004'
+
+    result = extract_scores_dataframe(raw_data)
+    expected_subjects = {c.split(' ')[1] for c in expected_subject_columns}
+    assert set(result['subject']) == expected_subjects
+    assert set(result['examination_type']) == {'З'}
+    # comma decimals normalized, '2ДЗИ' aggregate not imported as a subject
+    assert all(float(s) > 0 for s in result['score'].to_list())
+    assert '5.50' in result['score'].to_list()
+    assert '2ДЗИ' not in set(result['subject'])
+
+
 def test_extract_long_scores_dataframe_comma_decimal_separator() -> None:
     # dzi-2022 style: score values use comma as decimal separator
     input_df = pl.DataFrame({
