@@ -418,6 +418,74 @@ def test_load_json_to_dataframe_missing_school_columns_raises(tmp_path: Path) ->
         load_json_to_dataframe(str(json_file))
 
 
+def _write_three_row_header_json(json_file: Path) -> None:
+    # dzi-2023 style: three header rows - subject names, examination
+    # type/level, metric; subject columns come in pairs where only the
+    # first column of the pair carries the subject name
+    header = [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по Админ',
+        'БЕЛ(ООП)', '', 'АЕ(ПП)', '',
+    ]
+    type_row = ['', '', '', '', '', 'З', 'З', 'B1-З', 'B1-З']
+    metric_row = ['', '', '', '', '', 'Бр.', 'Ср.усп.', 'Бр.', 'Ср.усп.']
+    rows = [
+        ['София', 'Столична', 'София', 'СМГ', '102004', '5', '5.50', '2', '3.75'],
+        ['Пловдив', 'Пловдив', 'Пловдив', 'ПГ', '105201', '0', '0', '0', '0'],
+    ]
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump([header, type_row, metric_row, *rows], f, ensure_ascii=False)
+
+
+def test_load_json_to_dataframe_flattens_three_row_header(tmp_path: Path) -> None:
+    json_file = tmp_path / 'dzi-2023-test.json'
+    _write_three_row_header_json(json_file)
+
+    result = load_json_to_dataframe(str(json_file))
+
+    assert result.columns == [
+        C_REGION, C_MUN, C_PLACE, C_SCHOOL_NAME, C_SCHOOL_ID,
+        'Бр. БЕЛ(ООП) З', 'Ср.усп. БЕЛ(ООП) З',
+        'Бр. АЕ(ПП) B1-З', 'Ср.усп. АЕ(ПП) B1-З',
+    ]
+    # the two metadata rows are dropped
+    assert result.height == 2
+
+
+def test_load_json_to_dataframe_three_row_header_scores(tmp_path: Path) -> None:
+    json_file = tmp_path / 'dzi-2023-test.json'
+    _write_three_row_header_json(json_file)
+
+    raw_data = load_json_to_dataframe(str(json_file))
+    result = _extract_long_scores_dataframe(raw_data)
+
+    assert set(result['subject']) == {'БЕЛ(ООП) З', 'АЕ(ПП) B1-З'}
+    expanded = _expand_subject_column_in_score_dataframe(result)
+    assert set(expanded['examination_type']) == {'З'}
+    assert set(expanded['level']) == {'', 'Б1'}
+
+
+@pytest.mark.parametrize('extra_header_rows', [1, 3])
+def test_load_json_to_dataframe_unsupported_header_rows_count_raises(
+    tmp_path: Path, extra_header_rows: int
+) -> None:
+    # 1 extra row -> 2 header rows, 3 extra rows -> 4 header rows;
+    # both are unsupported and must fail with a clear message
+    header = [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по Админ',
+        'БЕЛ(ООП)', '',
+    ]
+    option_row = ['', '', '', '', '', 'З', 'З']
+    rows = [
+        ['София', 'Столична', 'София', 'СМГ', '102004', '5', '5.50'],
+    ]
+    json_file = tmp_path / 'dzi-test.json'
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump([header] + [option_row] * extra_header_rows + rows, f, ensure_ascii=False)
+
+    with pytest.raises(ValueError, match=f'has {extra_header_rows + 1} header rows'):
+        load_json_to_dataframe(str(json_file))
+
+
 # ---------------------------------------------------------------------------
 # extract_scores_dataframe
 # ---------------------------------------------------------------------------

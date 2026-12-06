@@ -202,13 +202,72 @@ def infer_max_possible_nvo_score(data: pd.DataFrame) -> float:
     return 100.00
 
 
+_SCHOOL_HEADER_NAMES = (
+    'Област', 'Регион', 'Община', 'Населено място', 'Населено  място',
+    'Училище', 'Код по Админ', 'Код по НЕИСПУО',
+)
+
+
+def _count_header_rows(raw_data: list) -> int:
+    """
+    Counts the header rows at the beginning of the raw json data.
+    The first row is always a header row. Each following row in which all
+    school columns (Област, Община, ...) are empty is also a header row -
+    such rows carry the subject options (examination type/level, metric)
+    in files like dzi-2023, while real data rows always have the school
+    columns filled. Counting stops at the first data row.
+    """
+    header = raw_data[0]
+    school_idx = [i for i, h in enumerate(header) if h in _SCHOOL_HEADER_NAMES]
+    if not school_idx:
+        return 1
+    count = 1
+    for row in raw_data[1:]:
+        if all(not str(row[i]).strip() for i in school_idx):
+            count += 1
+        else:
+            break
+    return count
+
+
+def _flatten_multirow_header(raw_data: list) -> list:
+    """
+    Merges the three header rows of files like dzi-2023 into a single
+    header row with column names in the format used by the newer files:
+    'Бр. БЕЛ(ООП) З', 'Ср.усп. АЕ(ПП) B1-З', ...
+    The two metadata rows are removed from the data.
+    """
+    header, type_row, metric_row, *rows = raw_data
+    subjects = fill_empty_cells_from_previous([h.replace('\n', ' ') for h in header])
+    types = fill_empty_cells_from_previous([str(v) for v in type_row])
+    metrics = [str(v) for v in metric_row]
+    new_header = [
+        f'{metric} {subject} {exam_type}'.strip() if metric in ('Бр.', 'Ср.усп.') else subject
+        for subject, exam_type, metric in zip(subjects, types, metrics)
+    ]
+    return [new_header, *rows]
+
+
 def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     """
     Loads an input file as json into a polars dataframe.
     The first line is treated as column names.
+    Files with three header rows (e.g. dzi-2023) are flattened to a
+    single header row first. Any other number of header rows besides
+    one and three is rejected with an error.
     """
     with open(input_file, 'rt') as f:
         raw_data = json.load(f)
+
+    header_rows_count = _count_header_rows(raw_data)
+    if header_rows_count == 3:
+        raw_data = _flatten_multirow_header(raw_data)
+    elif header_rows_count != 1:
+        raise ValueError(
+            f'File {input_file} has {header_rows_count} header rows. '
+            'Supported are 1 header row (newer files) and 3 header rows '
+            '(e.g. dzi-2023).'
+        )
 
     header, *rows = raw_data
     header = [
