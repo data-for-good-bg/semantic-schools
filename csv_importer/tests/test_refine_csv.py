@@ -486,6 +486,45 @@ def test_load_json_to_dataframe_unsupported_header_rows_count_raises(
         load_json_to_dataframe(str(json_file))
 
 
+def test_load_json_to_dataframe_normalizes_subject_column_names(tmp_path: Path) -> None:
+    # dzi-2022 style: missing space before the exam type and double spaces
+    header = [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по Админ',
+        'Бр.\nБЕЛ(ООП)\nЗ', 'Ср.усп. ИТ(ПП)З', 'Бр. ФЕ(ПП)  B2-З', 'Ср.усп. ФЕ(ПП)  B2-З',
+    ]
+    rows = [
+        ['София', 'Столична', 'София', 'СМГ', '102004', '5', '4.42', '2', '3.75'],
+    ]
+    json_file = tmp_path / 'dzi-2022-test.json'
+    with open(json_file, 'w', encoding='utf-8') as f:
+        json.dump([header, *rows], f, ensure_ascii=False)
+
+    raw_data = load_json_to_dataframe(str(json_file))
+
+    assert raw_data.columns == [
+        C_REGION, C_MUN, C_PLACE, C_SCHOOL_NAME, C_SCHOOL_ID,
+        'Бр. БЕЛ(ООП) З', 'Ср.усп. ИТ(ПП) З', 'Бр. ФЕ(ПП) B2-З', 'Ср.усп. ФЕ(ПП) B2-З',
+    ]
+
+    result = _extract_long_scores_dataframe(raw_data)
+    assert set(result['subject']) == {'БЕЛ(ООП) З', 'ИТ(ПП) З', 'ФЕ(ПП) B2-З'}
+    expanded = _expand_subject_column_in_score_dataframe(result)
+    assert set(expanded['level']) == {'', 'Б2'}
+
+
+def test_extract_long_scores_dataframe_comma_decimal_separator() -> None:
+    # dzi-2022 style: score values use comma as decimal separator
+    input_df = pl.DataFrame({
+        'school_admin_id': ['102004', '105201'],
+        'Бр. БЕЛ(ООП) З': ['5', '7'],
+        'Ср.усп. БЕЛ(ООП) З': ['5,50', '3,09'],
+    })
+
+    result = _extract_long_scores_dataframe(input_df)
+
+    assert sorted(result['score']) == ['3.09', '5.50']
+
+
 # ---------------------------------------------------------------------------
 # extract_scores_dataframe
 # ---------------------------------------------------------------------------

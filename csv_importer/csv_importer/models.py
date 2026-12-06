@@ -119,7 +119,7 @@ def get_default_subjects() -> list[SubjectItem]:
         SubjectItem(id='Ивр', abbreviations=[], name='Иврит'),
         SubjectItem(id='ИИ', abbreviations=[], name='Изобразително изкуство'),
         SubjectItem(id='ИНФ', abbreviations=[], name='Информатика'),
-        SubjectItem(id='ИспЕ', abbreviations=['ИсЕ'], name='Испански език'),
+        SubjectItem(id='ИспЕ', abbreviations=['ИЕ', 'ИсЕ'], name='Испански език'), # ИЕ is found in 2022
         SubjectItem(id='ИСТ', abbreviations=['ИЦ'], name='История и цивилизация'),
         SubjectItem(id='ИтЕ', abbreviations=[], name='Италиански език'),
         SubjectItem(id='ИТ', abbreviations=[], name='Информационни технологии'),

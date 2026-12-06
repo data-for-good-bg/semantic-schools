@@ -248,6 +248,23 @@ def _flatten_multirow_header(raw_data: list) -> list:
     return [new_header, *rows]
 
 
+def _normalize_subject_column_name(name: str) -> str:
+    """
+    Some files (e.g. dzi-2022) have inconsistently spaced subject column
+    names like 'Ср.усп. ИТ(ПП)З' (missing space before the examination
+    type) or 'Бр. ФЕ(ПП)  B2-З' (double space). Normalizes them to the
+    canonical single-space form: 'Ср.усп. ИТ(ПП) З', 'Бр. ФЕ(ПП) B2-З'.
+    Non-subject columns are returned unchanged.
+    """
+    if not (name.startswith('Бр.') or name.startswith('Ср.усп.')):
+        return name
+    # collapse runs of spaces into a single space
+    name = re.sub(r' +', ' ', name)
+    # ensure a single space before the trailing examination type (З/И),
+    # but keep the level prefix intact ('B2-З' must not become 'B2- З')
+    return re.sub(r'(?<![ -])(З|И)$', r' \1', name)
+
+
 def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     """
     Loads an input file as json into a polars dataframe.
@@ -272,7 +289,7 @@ def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     header, *rows = raw_data
     header = [
         # the column names in the json file contain newline character, replace it
-        h.replace('\n', ' ')
+        _normalize_subject_column_name(h.replace('\n', ' '))
         for h in header
     ]
 
@@ -523,6 +540,13 @@ def _extract_long_scores_dataframe(input_df: pl.DataFrame) -> pl.DataFrame:
     result = result.rename({
         metric: name for metric, name in rename_map.items() if metric in result.columns
     })
+
+    # older files (e.g. dzi-2022) use comma as decimal separator in the
+    # score values ('3,09') - normalize to dot ('3.09')
+    if C_SCORE in result.columns:
+        result = result.with_columns(
+            pl.col(C_SCORE).str.replace(',', '.', literal=True).alias(C_SCORE)
+        )
 
     # fill in C_PEOPLE column for the August-September DZI sessions when
     # there's no information for the number of students
