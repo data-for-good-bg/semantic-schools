@@ -26,6 +26,8 @@ from decimal import Decimal
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+from .db_models import EXAM_TYPE_NOT_APPLICABLE
+
 
 # language-level suffix embedded in old-schema subject names, e.g.
 # 'АЕ-Б1.1' -> subject='АЕ', level='Б1.1'
@@ -174,9 +176,9 @@ def compare_databases(before_url: str, after_url: str) -> ComparisonResult:
     # sanity notes on the new columns for matched rows
     for key in sorted(before_scores.keys() & after_scores.keys()):
         a = after_scores[key]
-        if a.exam_type == 'НВО' and a.examination_type != '-':
+        if a.exam_type == 'НВО' and a.examination_type != EXAM_TYPE_NOT_APPLICABLE:
             result.new_column_notes.append(
-                f'{key}: NVO row has examination_type={a.examination_type!r}, expected "-"'
+                f'{key}: NVO row has examination_type={a.examination_type!r}, expected {EXAM_TYPE_NOT_APPLICABLE!r}'
             )
 
     return result

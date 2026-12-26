@@ -18,6 +18,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+from csv_importer.db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_ELECTIVE, EXAM_TYPE_NOT_APPLICABLE
 from csv_importer.models import SubjectItem, get_default_subjects
 from csv_importer.refine_csv import (
     C_MUN,
@@ -462,7 +463,7 @@ def test_load_json_to_dataframe_three_row_header_scores(tmp_path: Path) -> None:
 
     assert set(result['subject']) == {'БЕЛ(ООП) З', 'АЕ(ПП) B1-З'}
     expanded = _expand_subject_column_in_score_dataframe(result)
-    assert set(expanded['examination_type']) == {'З'}
+    assert set(expanded['examination_type']) == {EXAM_TYPE_MANDATORY}
     assert set(expanded['level']) == {'', 'Б1'}
 
 
@@ -519,7 +520,7 @@ def test_load_json_to_dataframe_flattens_two_row_header(tmp_path: Path) -> None:
 
     result = extract_scores_dataframe(raw_data)
     assert set(result['subject']) == {'БЕЛ', 'МАТ'}
-    assert set(result['examination_type']) == {'З'}
+    assert set(result['examination_type']) == {EXAM_TYPE_MANDATORY}
     # comma decimals normalized, zero-score rows removed
     assert sorted(result['score'].to_list()) == ['4.42', '5.50', '6.00']
 
@@ -608,7 +609,7 @@ def test_load_json_to_dataframe_legacy_subject_first_columns(
     result = extract_scores_dataframe(raw_data)
     expected_subjects = {c.split(' ')[1] for c in expected_subject_columns}
     assert set(result['subject']) == expected_subjects
-    assert set(result['examination_type']) == {'З'}
+    assert set(result['examination_type']) == {EXAM_TYPE_MANDATORY}
     # comma decimals normalized, '2ДЗИ' aggregate not imported as a subject
     assert all(float(s) > 0 for s in result['score'].to_list())
     assert '5.50' in result['score'].to_list()
@@ -781,24 +782,24 @@ class ExpectedSubjectParts:
 @pytest.mark.parametrize(
     'subject_value, expected',
     [
-        ('БЕЛ(ООП) З', ExpectedSubjectParts('БЕЛ', 'ООП', False, '', 'З')),
-        ('Мат(ПП) З', ExpectedSubjectParts('Мат', 'ПП', False, '', 'З')),
-        ('ХООС(ПП) З', ExpectedSubjectParts('ХООС', 'ПП', False, '', 'З')),
-        ('АЕ(ООП) B1-И', ExpectedSubjectParts('АЕ', 'ООП', False, 'Б1', 'И')),
-        ('ФЕ(ПП) B1.1-З', ExpectedSubjectParts('ФЕ', 'ПП', False, 'Б1.1', 'З')),
-        ('НЕ(ООП) B2-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б2', 'И')),
-        ('АЕ(ООП) A2-З', ExpectedSubjectParts('АЕ', 'ООП', False, 'А2', 'З')),
-        ('НЕ(ООП) B2.1-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б2.1', 'И')),
-        ('АЕ(ООП) A1-И', ExpectedSubjectParts('АЕ', 'ООП', False, 'А1', 'И')),
-        ('НЕ(ООП) B1.2-З', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б1.2', 'З')),
-        ('ФЕ(ПП) B2.2-И', ExpectedSubjectParts('ФЕ', 'ПП', False, 'Б2.2', 'И')),
-        ('АЕ(ПП) C1-З', ExpectedSubjectParts('АЕ', 'ПП', False, 'С1', 'З')),
-        ('НЕ(ООП) C2-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'С2', 'И')),
-        ('Пр(ПП)-В И', ExpectedSubjectParts('Пр', 'ПП', True, '', 'И')),
-        ('ДИППК-Д.Пр З', ExpectedSubjectParts('ДИППК-Д.Пр', '-', False, '', 'З')),
-        # NVO subjects without an exam-type suffix default to '-'
-        ('БЕЛ', ExpectedSubjectParts('БЕЛ', '-', False, '', '-')),
-        ('МАТ', ExpectedSubjectParts('МАТ', '-', False, '', '-')),
+        ('БЕЛ(ООП) З', ExpectedSubjectParts('БЕЛ', 'ООП', False, '', EXAM_TYPE_MANDATORY)),
+        ('Мат(ПП) З', ExpectedSubjectParts('Мат', 'ПП', False, '', EXAM_TYPE_MANDATORY)),
+        ('ХООС(ПП) З', ExpectedSubjectParts('ХООС', 'ПП', False, '', EXAM_TYPE_MANDATORY)),
+        ('АЕ(ООП) B1-И', ExpectedSubjectParts('АЕ', 'ООП', False, 'Б1', EXAM_TYPE_ELECTIVE)),
+        ('ФЕ(ПП) B1.1-З', ExpectedSubjectParts('ФЕ', 'ПП', False, 'Б1.1', EXAM_TYPE_MANDATORY)),
+        ('НЕ(ООП) B2-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б2', EXAM_TYPE_ELECTIVE)),
+        ('АЕ(ООП) A2-З', ExpectedSubjectParts('АЕ', 'ООП', False, 'А2', EXAM_TYPE_MANDATORY)),
+        ('НЕ(ООП) B2.1-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б2.1', EXAM_TYPE_ELECTIVE)),
+        ('АЕ(ООП) A1-И', ExpectedSubjectParts('АЕ', 'ООП', False, 'А1', EXAM_TYPE_ELECTIVE)),
+        ('НЕ(ООП) B1.2-З', ExpectedSubjectParts('НЕ', 'ООП', False, 'Б1.2', EXAM_TYPE_MANDATORY)),
+        ('ФЕ(ПП) B2.2-И', ExpectedSubjectParts('ФЕ', 'ПП', False, 'Б2.2', EXAM_TYPE_ELECTIVE)),
+        ('АЕ(ПП) C1-З', ExpectedSubjectParts('АЕ', 'ПП', False, 'С1', EXAM_TYPE_MANDATORY)),
+        ('НЕ(ООП) C2-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'С2', EXAM_TYPE_ELECTIVE)),
+        ('Пр(ПП)-В И', ExpectedSubjectParts('Пр', 'ПП', True, '', EXAM_TYPE_ELECTIVE)),
+        ('ДИППК-Д.Пр З', ExpectedSubjectParts('ДИППК-Д.Пр', '-', False, '', EXAM_TYPE_MANDATORY)),
+        # NVO subjects without an exam-type suffix default to 'Неприложим'
+        ('БЕЛ', ExpectedSubjectParts('БЕЛ', '-', False, '', EXAM_TYPE_NOT_APPLICABLE)),
+        ('МАТ', ExpectedSubjectParts('МАТ', '-', False, '', EXAM_TYPE_NOT_APPLICABLE)),
     ],
 )
 def test_expand_subject_column_parses_subject_value(
@@ -846,7 +847,7 @@ def test_expand_subject_column_multiple_rows() -> None:
         'preparation_type': ['ООП', 'ООП', 'ПП'],
         'with_validation': [False, False, True],
         'level': ['', 'Б1', ''],
-        'examination_type': ['З', 'И', 'И'],
+        'examination_type': [EXAM_TYPE_MANDATORY, EXAM_TYPE_ELECTIVE, EXAM_TYPE_ELECTIVE],
     })
     assert_frame_equal(result, expected)
 
@@ -1049,5 +1050,5 @@ def test_load_json_to_dataframe_nvo_extract_scores(tmp_path: Path) -> None:
     assert scores.height == 2
     subjects = sorted(scores['subject'].to_list())
     assert subjects == ['БЕЛ', 'МАТ']
-    # NVO has no mandatory/by-choice distinction - examination_type is '-'
-    assert scores['examination_type'].unique().to_list() == ['-']
+    # NVO has no mandatory/by-choice distinction - examination_type is 'Неприложим'
+    assert scores['examination_type'].unique().to_list() == [EXAM_TYPE_NOT_APPLICABLE]

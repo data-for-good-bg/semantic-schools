@@ -29,6 +29,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
+from db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_NOT_APPLICABLE
+
 
 # revision identifiers, used by Alembic.
 revision: str = '964f79162b24'
@@ -52,7 +54,7 @@ def upgrade() -> None:
     # the NOT NULL column is added (PostgreSQL fills existing rows on ADD COLUMN
     # ... DEFAULT); the plain `default=` in db_models.py is Python-side only
     # and never reaches the DDL.
-    op.add_column('examination_score', sa.Column('examination_type', sa.String(length=5), nullable=False, server_default=sa.text("'-'")))
+    op.add_column('examination_score', sa.Column('examination_type', sa.String(length=20), nullable=False, server_default=sa.text(f"'{EXAM_TYPE_NOT_APPLICABLE}'")))
     op.add_column('examination_score', sa.Column('subject_level', sa.String(length=10), nullable=False, server_default=sa.text("''")))
     op.add_column('examination_score', sa.Column('preparation_type', sa.String(length=5), nullable=False, server_default=sa.text("'-'")))
     op.add_column('examination_score', sa.Column('with_validation', sa.Boolean(), nullable=False, server_default=sa.text('false')))
@@ -90,10 +92,10 @@ def upgrade() -> None:
     op.create_foreign_key('examination_score_school_id_fkey', 'examination_score', 'school', ['school_id'], ['id'], ondelete='CASCADE')
 
     # backfill the new columns for the existing DZI sessions with the
-    # month=june and mandatory (З) examination_type
+    # month=june and mandatory (Задължителен) examination_type
     op.execute('UPDATE examination SET month = \'june\' WHERE type = \'ДЗИ\'')
     op.execute(
-        'UPDATE examination_score es SET examination_type = \'З\' '
+        f'UPDATE examination_score es SET examination_type = \'{EXAM_TYPE_MANDATORY}\' '
         'FROM examination e WHERE es.examination_id = e.id AND e.type = \'ДЗИ\''
     )
 

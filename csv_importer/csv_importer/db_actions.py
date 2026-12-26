@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from typing import Any, Optional
 
-from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP
+from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP, EXAM_TYPE_NOT_APPLICABLE
 from .runtime import getLogger, is_dry_run, edit_stamp
 
 
@@ -153,7 +153,7 @@ def insert_examination(session: Session, examination_type: str, year: int, month
     return examination_id, action
 
 
-def insert_or_update_score(session: Session, examination_id: int, school_id: str, subject: str, people: int, score: float, examination_type: str = '-', subject_level: str = '', preparation_type: str = '-', with_validation: bool = False) -> ImportAction:
+def insert_or_update_score(session: Session, examination_id: int, school_id: str, subject: str, people: int, score: float, examination_type: str = EXAM_TYPE_NOT_APPLICABLE, subject_level: str = '', preparation_type: str = '-', with_validation: bool = False) -> ImportAction:
 
     values = OrderedDict([
         (ExaminationScore.c.examination_id, examination_id),

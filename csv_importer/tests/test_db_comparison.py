@@ -43,7 +43,7 @@ def test_no_value_mismatches() -> None:
     )
 
 
-def test_nvo_rows_have_dash_examination_type() -> None:
+def test_nvo_rows_have_neprihozhim_examination_type() -> None:
     result = compare_databases(BEFORE_URL, AFTER_URL)
     assert not result.new_column_notes, (
         f'{len(result.new_column_notes)} NVO rows have wrong examination_type. '

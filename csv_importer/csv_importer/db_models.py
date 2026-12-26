@@ -31,6 +31,11 @@ EditStampType = String(60)
 # will contain timestamp + the value of USER env var.
 EDIT_STAMP = 'edit_stamp'
 
+# Possible values for examination_score.examination_type
+EXAM_TYPE_MANDATORY = 'Задължителен'
+EXAM_TYPE_ELECTIVE = 'Избираем'
+EXAM_TYPE_NOT_APPLICABLE = 'Неприложим'
+
 
 # Describes the administrative territorial unit Region -> Област.
 # The ID is a string which in most of the cases should be the wikidata URI
@@ -151,10 +156,10 @@ ExaminationScore: Table = Table(
 
     # subject will be МАТ, БЕЛ,...
     Column('subject', String(10), nullable=False),
-    # З or И or - (`Задължителен` or `Избираем` or `-` /for old values/ )
+    # Задължителен or Избираем or Неприложим (for NVO)
     # NB: `default` is applied by SQLAlchemy on insert, `server_default` is
     # the DDL DEFAULT - it is what backfills existing rows in migrations.
-    Column('examination_type', String(5), nullable=False, default='-', server_default=text("'-'")),
+    Column('examination_type', String(20), nullable=False, default=EXAM_TYPE_NOT_APPLICABLE, server_default=text(f"'{EXAM_TYPE_NOT_APPLICABLE}'")),
     Column('subject_level', String(10), nullable=False, default='', server_default=text("''")),
     # ООП or ПП, '-' for old values without preparation type info
     Column('preparation_type', String(5), nullable=False, default='-', server_default=text("'-'")),

@@ -25,6 +25,7 @@ from typing import Optional
 
 from .runtime import getLogger
 from .db_manage import load_subject_abbr_map
+from .db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_ELECTIVE, EXAM_TYPE_NOT_APPLICABLE
 from .models import SubjectItem, FOREIGN_COUNTRY, get_default_subjects
 
 
@@ -396,7 +397,7 @@ def _nvo_subject_col_to_canonical(value: str) -> str:
     * 'Ср. успех в точки МАТ'  -> 'Ср.усп. МАТ'
 
     No examination-type suffix is added: З/И only applies to DZI, and for
-    NVO the examination_type defaults to '-' in
+    NVO the examination_type defaults to 'Неприложим' in
     _expand_subject_column_in_score_dataframe when the regex group does
     not match.
 
@@ -784,8 +785,8 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
     * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
     * `level` - currently used only for foreign language subjects,
                 possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
-    * `examination_type` - `З`, `И` or `-` - (`Задължителен`, `Избираем` or
-      not applicable for NVO)
+    * `examination_type` - `Задължителен`, `Избираем` or `Неприложим`
+      (not applicable for NVO)
 
     These columns are extracted from the value of the `subject` column which
     carries the additional classification values.
@@ -801,13 +802,13 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
 
 
     # This regex matches the following values:
-    # * БЕЛ(ООП) З -> (БЕЛ, ООП, false, none, З)
-    # * ФЕ(ПП) B1-З -> (ФЕ, ПП, false, Б1, З)
-    # * ХООС(ПП) З -> (ХООС, ПП, false, none, З)
-    # * ДИППК-Д.Пр З -> (ДИППК-Д.Пр, none, false, none, З)
-    # * Пр(ПП)-В И -> (Пр, ПП, true, none, И)
+    # * БЕЛ(ООП) З -> (БЕЛ, ООП, false, none, Задължителен)
+    # * ФЕ(ПП) B1-З -> (ФЕ, ПП, false, Б1, Задължителен)
+    # * ХООС(ПП) З -> (ХООС, ПП, false, none, Задължителен)
+    # * ДИППК-Д.Пр З -> (ДИППК-Д.Пр, none, false, none, Задължителен)
+    # * Пр(ПП)-В И -> (Пр, ПП, true, none, Избираем)
     # * БЕЛ -> (БЕЛ, none, false, none, None)  (NVO without suffix;
-    #   examination_type defaults to '-' via fill_null below)
+    #   examination_type defaults to 'Неприложим' via fill_null below)
     # The trailing ' (level-)?(З|И)' is optional so that NVO subjects
     # without an examination-type suffix still parse.
     # Using non-capturing groups where if don't need it in the result groups,
@@ -827,7 +828,9 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
             pl.col('subject').str.extract(subject_re, 2).fill_null('-').alias('preparation_type'),
             pl.col('subject').str.extract(subject_re, 3).is_not_null().alias('with_validation'),
             pl.col('subject').str.extract(subject_re, 4).fill_null('').str.replace_many({'A': 'А', 'B': 'Б', 'C': 'С'}).alias('level'),
-            pl.col('subject').str.extract(subject_re, 5).fill_null('-').alias('examination_type'),
+            pl.col('subject').str.extract(subject_re, 5)
+            .str.replace_many({'З': EXAM_TYPE_MANDATORY, 'И': EXAM_TYPE_ELECTIVE})
+            .fill_null(EXAM_TYPE_NOT_APPLICABLE).alias('examination_type'),
         )
     )
 
@@ -886,8 +889,8 @@ def extract_scores_dataframe(input_df: pl.DataFrame, subject_mapping: Optional[d
     * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
     * `level` - currently used only for foreign language subjects,
                 possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
-    * `examination_type` - `З`, `И` or `-` - (`Задължителен`, `Избираем` or
-      not applicable for NVO)
+    * `examination_type` - `Задължителен`, `Избираем` or `Неприложим`
+      (not applicable for NVO)
     * `people` representing the number of students
     * `score` representing the average score
 
