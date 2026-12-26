@@ -54,8 +54,10 @@ contains the migration versions and scripts.
 
 ### Generating db migrations
 
-NB: All these actions are applied on the DB specified in the `sqlalchemy.url`
-in `csv_importer/alembic.ini` file.
+NB: All these actions are applied on the DB specified in the `DB_URL`
+environment variable (read in `csv_importer/alembic/env.py`, same as the
+app code in `db.py`). If `DB_URL` is not set, it defaults to
+`postgresql://postgres:data-for-good@localhost/eddata`.
 
 The process of generating new DB migrations consists of these steps:
 * Ensure your development DB is up to date with current set of DB migrations

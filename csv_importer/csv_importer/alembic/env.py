@@ -1,3 +1,5 @@
+import os
+
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config
@@ -10,6 +12,12 @@ from db_models import Models
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
+
+# Read the DB URL from the DB_URL environment variable, same as the app
+# code in db.py does, so alembic targets the same database as the app.
+DEFAULT_DB_URL = 'postgresql://postgres:data-for-good@localhost/eddata'
+db_url = os.environ.get('DB_URL', DEFAULT_DB_URL)
+config.set_main_option('sqlalchemy.url', db_url)
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

@@ -91,7 +91,8 @@ A new postgres database is initialized by
 
 1. Executing the DB migrations with Alembic.
 The command is `alembic upgrade head` and the target DB is defined
-in the alembic's env.py. Check the Alembic section below for more details,
+via the `DB_URL` environment variable, read in the alembic's env.py
+(same as the app code). Check the Alembic section below for more details,
 also Alembic documentation is nice source of information.
 
 2. Currently the Subject table is filled by the `init-db` command of the
@@ -118,13 +119,17 @@ alembic init alembic
 Then csv_importer/alembic/env.py was changed to point to Models object from db_models.py
 
 The alembic.ini was changed:
-* to point local postgres db.
 * to use naming for db migrations files which starts with timestamp
+
+The DB URL is not set in alembic.ini. It is read from the `DB_URL`
+environment variable in alembic/env.py, same as the app code in db.py.
+If `DB_URL` is not set, it defaults to
+`postgresql://postgres:data-for-good@localhost/eddata`.
 
 ### Generating db migrations
 
-NB: All these actions are applied on the DB specified in the `sqlalchemy.url`
-in `csv_importer/alembic.ini` file.
+NB: All these actions are applied on the DB specified in the `DB_URL`
+environment variable (read in `csv_importer/alembic/env.py`).
 
 The process of generating new DB migrations consists of these steps:
 * Ensure your development DB is up to date with current set of DB migrations
