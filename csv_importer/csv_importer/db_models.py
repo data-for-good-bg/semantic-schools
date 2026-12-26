@@ -36,6 +36,12 @@ EXAM_TYPE_MANDATORY = 'Задължителен'
 EXAM_TYPE_ELECTIVE = 'Избираем'
 EXAM_TYPE_NOT_APPLICABLE = 'Неприложим'
 
+# Possible values for examination.month (stored in Bulgarian; the CLI/app
+# input values are the English month names, mapped via MONTH_TRANSLATION)
+MONTH_JUNE = 'Юни'
+MONTH_SEPTEMBER = 'Септември'
+MONTH_TRANSLATION = {'june': MONTH_JUNE, 'september': MONTH_SEPTEMBER}
+
 
 # Describes the administrative territorial unit Region -> Област.
 # The ID is a string which in most of the cases should be the wikidata URI

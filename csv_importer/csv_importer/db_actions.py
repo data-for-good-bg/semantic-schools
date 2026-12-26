@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
 from typing import Any, Optional
 
-from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP, EXAM_TYPE_NOT_APPLICABLE
+from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP, EXAM_TYPE_NOT_APPLICABLE, MONTH_TRANSLATION
 from .runtime import getLogger, is_dry_run, edit_stamp
 
 
@@ -122,6 +122,7 @@ def insert_school(session: Session, place_id: int, school_id: str, school_name: 
 def insert_examination(session: Session, examination_type: str, year: int, month: str, grade: int) -> tuple[Optional[int], ImportAction]:
     # a bit hacky way to translate, works only for two types
     translated_type = 'НВО' if examination_type == 'nvo' else 'ДЗИ'
+    translated_month = MONTH_TRANSLATION[month]
 
     # the id is an autoincremented integer, the session is identified by
     # the combination of type, year, month and grade_level
@@ -134,7 +135,7 @@ def insert_examination(session: Session, examination_type: str, year: int, month
     values = OrderedDict([
         (Examination.c.type, translated_type),
         (Examination.c.year, year),
-        (Examination.c.month, month),
+        (Examination.c.month, translated_month),
         (Examination.c.grade_level, grade),
     ])
 

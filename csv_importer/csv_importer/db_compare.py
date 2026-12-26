@@ -26,7 +26,7 @@ from decimal import Decimal
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from .db_models import EXAM_TYPE_NOT_APPLICABLE
+from .db_models import EXAM_TYPE_NOT_APPLICABLE, MONTH_JUNE
 
 
 # language-level suffix embedded in old-schema subject names, e.g.
@@ -81,8 +81,8 @@ def _fetch_scores(db: Engine, new_schema: bool) -> dict:
     else:
         # old schema: id is 'dzi-12-2025' / 'nvo-4-2026', no month column
         # (all examinations in the dump are june sessions)
-        query = text("""
-            SELECT e.type, e.year, 'june' AS month, e.grade_level,
+        query = text(f"""
+            SELECT e.type, e.year, '{MONTH_JUNE}' AS month, e.grade_level,
                    s.school_id, s.subject, s.people, s.score
             FROM examination_score s
             JOIN examination e ON s.examination_id = e.id
@@ -125,7 +125,7 @@ def _fetch_examinations(db: Engine, new_schema: bool) -> set:
         )
     else:
         query = text(
-            "SELECT type, year, 'june' AS month, grade_level FROM examination"
+            f"SELECT type, year, '{MONTH_JUNE}' AS month, grade_level FROM examination"
         )
     with db.connect() as conn:
         return {tuple(r) for r in conn.execute(query)}

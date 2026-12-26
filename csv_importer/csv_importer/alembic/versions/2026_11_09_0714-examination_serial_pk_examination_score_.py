@@ -29,7 +29,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-from db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_NOT_APPLICABLE
+from db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_NOT_APPLICABLE, MONTH_JUNE
 
 
 # revision identifiers, used by Alembic.
@@ -91,9 +91,10 @@ def upgrade() -> None:
     op.create_foreign_key('examination_score_examination_id_fkey', 'examination_score', 'examination', ['examination_id'], ['id'], ondelete='CASCADE')
     op.create_foreign_key('examination_score_school_id_fkey', 'examination_score', 'school', ['school_id'], ['id'], ondelete='CASCADE')
 
-    # backfill the new columns for the existing DZI sessions with the
-    # month=june and mandatory (Задължителен) examination_type
-    op.execute('UPDATE examination SET month = \'june\' WHERE type = \'ДЗИ\'')
+    # backfill the new columns for the existing sessions (all of them are
+    # june sessions) with month=Юни and, for DZI, mandatory
+    # (Задължителен) examination_type
+    op.execute(f'UPDATE examination SET month = \'{MONTH_JUNE}\'')
     op.execute(
         f'UPDATE examination_score es SET examination_type = \'{EXAM_TYPE_MANDATORY}\' '
         'FROM examination e WHERE es.examination_id = e.id AND e.type = \'ДЗИ\''
