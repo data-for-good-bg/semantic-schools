@@ -29,6 +29,8 @@ from csv_importer.refine_csv import (
     _fill_empty_mun_and_place,
     _fill_school_id_special_cases,
     _map_subjects,
+    _normalize_nvo_subject_columns,
+    _nvo_subject_col_to_canonical,
     _refine_data,
     _unify_foreign_region,
     _validate_non_empty_columns,
@@ -794,6 +796,9 @@ class ExpectedSubjectParts:
         ('НЕ(ООП) C2-И', ExpectedSubjectParts('НЕ', 'ООП', False, 'С2', 'И')),
         ('Пр(ПП)-В И', ExpectedSubjectParts('Пр', 'ПП', True, '', 'И')),
         ('ДИППК-Д.Пр З', ExpectedSubjectParts('ДИППК-Д.Пр', '-', False, '', 'З')),
+        # NVO subjects without an exam-type suffix default to '-'
+        ('БЕЛ', ExpectedSubjectParts('БЕЛ', '-', False, '', '-')),
+        ('МАТ', ExpectedSubjectParts('МАТ', '-', False, '', '-')),
     ],
 )
 def test_expand_subject_column_parses_subject_value(
@@ -941,3 +946,108 @@ def test_map_subjects_empty_subject_value_hits_unknown_abbreviation_error(empty_
 
     with pytest.raises(ValueError, match='Cannot find subjects'):
         _map_subjects(input_df, _default_subject_mapping())
+
+
+# ---------------------------------------------------------------------------
+# _nvo_subject_col_to_canonical
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('value, expected', [
+    ('БЕЛ Явили се', 'Бр. БЕЛ'),
+    ('БЕЛ Ср. успех в точки', 'Ср.усп. БЕЛ'),
+    ('МАТ Явили се', 'Бр. МАТ'),
+    ('МАТ  Ср. успех в точки', 'Ср.усп. МАТ'),
+    # older NVO files use metric-first column names
+    ('Явили се БЕЛ', 'Бр. БЕЛ'),
+    ('Ср. успех в точки БЕЛ', 'Ср.усп. БЕЛ'),
+    ('Явили се МАТ', 'Бр. МАТ'),
+    ('Ср. успех в точки МАТ', 'Ср.усп. МАТ'),
+    # non-NVO columns pass through unchanged
+    ('Област', 'Област'),
+    ('Код по НЕИСПУО', 'Код по НЕИСПУО'),
+    ('Бр. БЕЛ(ООП) З', 'Бр. БЕЛ(ООП) З'),
+    ('Ср.усп. Мат(ПП) З', 'Ср.усп. Мат(ПП) З'),
+])
+def test_nvo_subject_col_to_canonical(value: str, expected: str) -> None:
+    assert _nvo_subject_col_to_canonical(value) == expected
+
+
+# ---------------------------------------------------------------------------
+# _normalize_nvo_subject_columns
+# ---------------------------------------------------------------------------
+
+def test_normalize_nvo_subject_columns_converts_nvo_names() -> None:
+    header = [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО',
+        'БЕЛ Явили се', 'БЕЛ Ср. успех в точки',
+        'МАТ Явили се', 'МАТ  Ср. успех в точки',
+    ]
+    result = _normalize_nvo_subject_columns(header)
+    assert result == [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО',
+        'Бр. БЕЛ', 'Ср.усп. БЕЛ',
+        'Бр. МАТ', 'Ср.усп. МАТ',
+    ]
+
+
+def test_normalize_nvo_subject_columns_leaves_dzi_names_unchanged() -> None:
+    header = [
+        'Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО',
+        'Бр. БЕЛ(ООП) З', 'Ср.усп. БЕЛ(ООП) З',
+        'Бр. Мат(ПП) З', 'Ср.усп. Мат(ПП) З',
+    ]
+    result = _normalize_nvo_subject_columns(header)
+    assert result == header
+
+
+def test_normalize_nvo_subject_columns_leaves_school_columns_unchanged() -> None:
+    header = ['Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО']
+    result = _normalize_nvo_subject_columns(header)
+    assert result == header
+
+
+# ---------------------------------------------------------------------------
+# load_json_to_dataframe with NVO json
+# ---------------------------------------------------------------------------
+
+def test_load_json_to_dataframe_nvo_file(tmp_path: Path) -> None:
+    nvo_json = [
+        ['Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО',
+         'БЕЛ Явили се', 'БЕЛ Ср. успех в точки',
+         'МАТ Явили се', 'МАТ  Ср. успех в точки'],
+        ['БЛАГОЕВГРАД', 'БАНСКО', 'ГР.БАНСКО', 'Гимназия по туризъм', '102010',
+         '11', '21.41', '12', '13.63'],
+        ['БЛАГОЕВГРАД', 'БАНСКО', 'ГР.БАНСКО', 'Професионална гимназия', '102015',
+         '46', '35.75', '45', '22.87'],
+    ]
+    f = tmp_path / 'nvo-test.json'
+    f.write_text(json.dumps(nvo_json), encoding='utf-8')
+
+    df = load_json_to_dataframe(str(f))
+
+    assert df.columns == [
+        C_REGION, C_MUN, C_PLACE, C_SCHOOL_NAME, C_SCHOOL_ID,
+        'Бр. БЕЛ', 'Ср.усп. БЕЛ', 'Бр. МАТ', 'Ср.усп. МАТ',
+    ]
+    assert df.height == 2
+
+
+def test_load_json_to_dataframe_nvo_extract_scores(tmp_path: Path) -> None:
+    nvo_json = [
+        ['Област', 'Община', 'Населено място', 'Училище', 'Код по НЕИСПУО',
+         'БЕЛ Явили се', 'БЕЛ Ср. успех в точки',
+         'МАТ Явили се', 'МАТ Ср. успех в точки'],
+        ['БЛАГОЕВГРАД', 'БАНСКО', 'ГР.БАНСКО', 'Гимназия по туризъм', '102010',
+         '11', '21.41', '12', '13.63'],
+    ]
+    f = tmp_path / 'nvo-test.json'
+    f.write_text(json.dumps(nvo_json), encoding='utf-8')
+
+    df = load_json_to_dataframe(str(f))
+    scores = extract_scores_dataframe(df, _default_subject_mapping())
+
+    assert scores.height == 2
+    subjects = sorted(scores['subject'].to_list())
+    assert subjects == ['БЕЛ', 'МАТ']
+    # NVO has no mandatory/by-choice distinction - examination_type is '-'
+    assert scores['examination_type'].unique().to_list() == ['-']

@@ -23,6 +23,7 @@ from .refine_csv import (
     extract_school_data, extract_scores_data,
     load_json_to_dataframe, extract_scores_dataframe,
     _expand_subject_column_in_score_dataframe,
+    _extract_long_scores_dataframe,
     get_unique_subjects, extract_schools_dataframe
 )
 

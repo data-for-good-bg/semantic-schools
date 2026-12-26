@@ -38,6 +38,14 @@ The input sources could be different:
 - the tests should be added in the `tests/` subfolder
 - the tests can be started with `uv run pytest`
 
+## Running a test database
+
+The postgres/ directory contains docker compose configuration with postgres DB
+container.
+It can be used for running end-to-end tests with postgres.
+The postgres/dumps/ directory is git-ignored, but it may contain dumps of
+previous working states of the eddata which can be used for testing.
+`
 ## DB schema and migrations
 
 The database schema is defined with SQLAlchemy in `csv_importer/db_models.py`.

@@ -10,5 +10,6 @@ services:
       - PGDATA=/var/lib/postgresql/data/pgdata
     volumes:
       - "./pgdata:/var/lib/postgresql/data"
+      - "./dumps:/var/lib/postgresql/dumps"
     ports:
       - "5432:5432"

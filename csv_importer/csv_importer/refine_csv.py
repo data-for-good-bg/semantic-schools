@@ -204,8 +204,16 @@ def infer_max_possible_nvo_score(data: pd.DataFrame) -> float:
 
 _SCHOOL_HEADER_NAMES = (
     'Област', 'Регион', 'Община', 'Населено място', 'Населено  място',
-    'Училище', 'Код по Админ', 'Код по НЕИСПУО',
+    'Училище', 'Код по Админ', 'Код по НЕИСПУО', 'Код',
 )
+
+# lowercased variant for case-insensitive matching (some files use
+# 'Код по АДМИН', 'КОД ПО НЕИСПУО', etc.)
+_SCHOOL_HEADER_NAMES_LOWER = {h.lower() for h in _SCHOOL_HEADER_NAMES}
+
+
+def _is_school_header(value: str) -> bool:
+    return ' '.join(value.split()).lower() in _SCHOOL_HEADER_NAMES_LOWER
 
 
 def _count_header_rows(raw_data: list) -> int:
@@ -218,7 +226,7 @@ def _count_header_rows(raw_data: list) -> int:
     columns filled. Counting stops at the first data row.
     """
     header = raw_data[0]
-    school_idx = [i for i, h in enumerate(header) if h in _SCHOOL_HEADER_NAMES]
+    school_idx = [i for i, h in enumerate(header) if _is_school_header(str(h))]
     if not school_idx:
         return 1
     count = 1
@@ -261,21 +269,46 @@ def _flatten_two_row_header(raw_data: list) -> list:
     """
     header, subject_row, *rows = raw_data
     metric_map = {'Брой': 'Бр.', 'Ср.успех': 'Ср.усп.'}
+    # older NVO files use 'Явили се' / 'Ср. успех в точки' as the generic
+    # metric names
+    nvo_metric_map = {'Явили се': 'Бр.', 'Ср. успех в точки': 'Ср.усп.'}
+    all_metric_map = {**metric_map, **nvo_metric_map}
     known_subjects = {
         raw_str
         for item in get_default_subjects()
         for raw_str in item.raw_strings()
     }
+    # in some files (e.g. nvo-4-2023) the first row carries the subjects and
+    # the second the metrics - detect which is which
+    header_is_metric = any(
+        str(c).replace('\n', ' ').strip() in all_metric_map for c in header
+    )
+    if header_is_metric:
+        metric_row, subj_row = header, subject_row
+    else:
+        metric_row, subj_row = subject_row, header
+    # empty subject cells take the value of the preceding cell (paired
+    # columns share one subject name)
+    subj_row = fill_empty_cells_from_previous([str(c) for c in subj_row])
     new_header = []
     keep_idx = []
-    for i, (metric, subject) in enumerate(zip(header, subject_row)):
+    for i, (metric, subject) in enumerate(zip(metric_row, subj_row)):
         metric = str(metric).replace('\n', ' ').strip()
         subject = str(subject).replace('\n', ' ').strip()
-        if metric in _SCHOOL_HEADER_NAMES:
-            new_header.append(metric)
+        # school column names may be in either of the two rows
+        school_name = metric if _is_school_header(metric) else (
+            subject if _is_school_header(subject) else None
+        )
+        if school_name is not None:
+            new_header.append(school_name)
             keep_idx.append(i)
         elif metric in metric_map and subject.lower() in known_subjects:
             new_header.append(f'{metric_map[metric]} {subject} З')
+            keep_idx.append(i)
+        elif metric in nvo_metric_map:
+            # NVO: no examination type - leave the suffix off, it defaults
+            # to '-' downstream
+            new_header.append(f'{nvo_metric_map[metric]} {subject}')
             keep_idx.append(i)
     new_rows = [[row[i] for i in keep_idx] for row in rows]
     return [new_header, *new_rows]
@@ -331,6 +364,76 @@ def _normalize_subject_column_name(name: str) -> str:
     return re.sub(r'(?<![ -])(З|И)$', r' \1', name)
 
 
+# Latin characters that look like Cyrillic ones appear in some older NVO
+# files (e.g. 'Явили се MAT' in nvo-7-2019) - transliterate them so the
+# subject resolves to the Cyrillic abbreviation
+_LATIN_TO_CYRILLIC = str.maketrans({
+    'A': 'А', 'B': 'Б', 'C': 'С', 'E': 'Е', 'M': 'М', 'O': 'О', 'P': 'Р',
+    'T': 'Т', 'X': 'Х',
+})
+
+
+def _clean_nvo_subject(subject: str) -> str:
+    """
+    Cleans a raw NVO subject token extracted from a column name:
+    strips parenthetical annotations (e.g. '(мах 100 т)') and transliterates
+    Latin lookalike characters to Cyrillic ('MAT' -> 'МАТ').
+    """
+    subject = re.sub(r'\s*\(.*?\)\s*', ' ', subject).strip()
+    return subject.upper().translate(_LATIN_TO_CYRILLIC)
+
+
+def _nvo_subject_col_to_canonical(value: str) -> str:
+    """
+    Converts a single NVO subject column name to the canonical DZI-style
+    format so that downstream processing works unchanged for both NVO and
+    DZI json files:
+
+    * 'БЕЛ Явили се'           -> 'Бр. БЕЛ'      (newer NVO: subject first)
+    * 'БЕЛ Ср. успех в точки'  -> 'Ср.усп. БЕЛ'
+    * 'МАТ  Ср. успех в точки' -> 'Ср.усп. МАТ'  (extra whitespace handled)
+    * 'Явили се БЕЛ'           -> 'Бр. БЕЛ'      (older NVO: metric first)
+    * 'Ср. успех в точки МАТ'  -> 'Ср.усп. МАТ'
+
+    No examination-type suffix is added: З/И only applies to DZI, and for
+    NVO the examination_type defaults to '-' in
+    _expand_subject_column_in_score_dataframe when the regex group does
+    not match.
+
+    Returns the input unchanged if it does not look like an NVO subject
+    column (e.g. school columns or already-canonical DZI columns).
+    """
+    # collapse any runs of whitespace (nvo-4 files have 'МАТ  Ср. успех...')
+    collapsed = ' '.join(value.split())
+    lower = collapsed.lower()
+
+    # subject-first: 'БЕЛ Явили се' / 'БЕЛ Ср. успех в точки'
+    if lower.endswith('явили се'):
+        subject = _clean_nvo_subject(collapsed[: -len(' явили се')])
+        return f'Бр. {subject}'
+    if 'ср. успех' in lower and not lower.startswith('ср. успех'):
+        subject = _clean_nvo_subject(collapsed[: lower.index('ср. успех')])
+        return f'Ср.усп. {subject}'
+
+    # metric-first: 'Явили се БЕЛ' / 'Ср. успех в точки МАТ'
+    if lower.startswith('явили се'):
+        subject = _clean_nvo_subject(collapsed[len('явили се'):])
+        return f'Бр. {subject}'
+    if lower.startswith('ср. успех'):
+        subject = _clean_nvo_subject(collapsed[lower.index('в точки') + len('в точки'):])
+        return f'Ср.усп. {subject}'
+
+    return value
+
+
+def _normalize_nvo_subject_columns(header: list[str]) -> list[str]:
+    """
+    Applies _nvo_subject_col_to_canonical to every header cell. School
+    columns and already-canonical DZI columns are left unchanged.
+    """
+    return [_nvo_subject_col_to_canonical(h) for h in header]
+
+
 def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     """
     Loads an input file as json into a polars dataframe.
@@ -345,10 +448,20 @@ def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
     # some files (e.g. dzi-2021) contain a BOM character inside the first
     # header cell, dzi-2019 additionally wraps it in double quotes
     # ('﻿"﻿Област"') - remove both
-    raw_data[0] = [
-        h.replace('\ufeff', '').replace('"', '') if isinstance(h, str) else h
-        for h in raw_data[0]
-    ]
+    for row in raw_data:
+        for i, h in enumerate(row):
+            if isinstance(h, str):
+                row[i] = h.replace('\ufeff', '').replace('"', '').replace('\xa0', ' ')
+
+    # some older NVO files start with one or more preamble rows (titles like
+    # 'Резултати по училища...' or 'Максимален бал') before the real header
+    # row - skip everything up to and including the last row before the one
+    # that starts with Област/Регион
+    first_header_idx = next(
+        (i for i, row in enumerate(raw_data) if any(_is_school_header(str(c)) for c in row)),
+        0,
+    )
+    raw_data = raw_data[first_header_idx:]
 
     header_rows_count = _count_header_rows(raw_data)
     if header_rows_count == 3:
@@ -368,6 +481,10 @@ def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
         _normalize_subject_column_name(h.replace('\n', ' '))
         for h in header
     ]
+    # NVO json files use 'БЕЛ Явили се' / 'БЕЛ Ср. успех в точки' column
+    # names - convert them to the canonical 'Бр. БЕЛ З' / 'Ср.усп. БЕЛ З'
+    # format so that the downstream score extraction works unchanged
+    header = _normalize_nvo_subject_columns(header)
 
     raw_data = pl.DataFrame(rows, schema=header, orient="row")
 
@@ -381,24 +498,25 @@ def _rename_school_columns(input_df: pl.DataFrame) -> pl.DataFrame:
     """
 
     mapping = {
-        'Област': C_REGION,
-        'Регион': C_REGION,
+        'област': C_REGION,
+        'регион': C_REGION,
 
-        'Община': C_MUN,
+        'община': C_MUN,
 
-        'Населено място': C_PLACE,
-        'Населено  място': C_PLACE,
+        'населено място': C_PLACE,
 
-        'Училище': C_SCHOOL_NAME,
+        'училище': C_SCHOOL_NAME,
 
-        'Код по НЕИСПУО': C_SCHOOL_ID,
-        'Код по Админ': C_SCHOOL_ID
+        'код по неиспуо': C_SCHOOL_ID,
+        'код по админ': C_SCHOOL_ID,
+        'код': C_SCHOOL_ID,
     }
 
-    # only rename columns that actually exist (polars rename requires all
-    # mapping keys to be present)
+    # match case-insensitively and whitespace-insensitively (some files use
+    # 'Код по АДМИН', 'Населено  място', etc.)
     existing_mapping = {
-        k: v for k, v in mapping.items() if k in input_df.columns
+        col: mapping[' '.join(col.split()).lower()] for col in input_df.columns
+        if ' '.join(col.split()).lower() in mapping
     }
     result = input_df.rename(existing_mapping)
 
@@ -666,7 +784,8 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
     * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
     * `level` - currently used only for foreign language subjects,
                 possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
-    * `examination_type` - `З` or `И` - (`Задължителен` или `Избираем`)
+    * `examination_type` - `З`, `И` or `-` - (`Задължителен`, `Избираем` or
+      not applicable for NVO)
 
     These columns are extracted from the value of the `subject` column which
     carries the additional classification values.
@@ -682,14 +801,18 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
 
 
     # This regex matches the following values:
-    # * БЕЛ(ООП)_З -> (БЕЛ, ООП, false, none, З)
-    # * ФЕ(ПП)_B1-З -> (ФЕ, ПП, false, Б1, З)
-    # * ХООС(ПП)_З -> (ХООС, ПП, false, none, З)
-    # * ДИППК-Д.Пр_З -> (ДИППК-Д.Пр, none, false, none, З)
-    # * Пр(ПП)-В_И -> (Пр, ПП, true, none, И)
+    # * БЕЛ(ООП) З -> (БЕЛ, ООП, false, none, З)
+    # * ФЕ(ПП) B1-З -> (ФЕ, ПП, false, Б1, З)
+    # * ХООС(ПП) З -> (ХООС, ПП, false, none, З)
+    # * ДИППК-Д.Пр З -> (ДИППК-Д.Пр, none, false, none, З)
+    # * Пр(ПП)-В И -> (Пр, ПП, true, none, И)
+    # * БЕЛ -> (БЕЛ, none, false, none, None)  (NVO without suffix;
+    #   examination_type defaults to '-' via fill_null below)
+    # The trailing ' (level-)?(З|И)' is optional so that NVO subjects
+    # without an examination-type suffix still parse.
     # Using non-capturing groups where if don't need it in the result groups,
     # this way the groups of interest are with sequential indexes.
-    subject_re = r'^([А-Яа-я-\.]+)[ ]*(?:\((ПП|ООП)\))?(?:-(В))? (?:([ABC][12](?:\.[12])?)-)?(З|И)$'
+    subject_re = r'^([А-Яа-я-\.]+)[ ]*(?:\((ПП|ООП)\))?(?:-(В))?(?: (?:([ABC][12](?:\.[12])?)-)?(З|И))?$'
 
     subject_match = pl.col('subject').str.extract(subject_re, 1)
     subject_expr = (
@@ -704,7 +827,7 @@ def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.Data
             pl.col('subject').str.extract(subject_re, 2).fill_null('-').alias('preparation_type'),
             pl.col('subject').str.extract(subject_re, 3).is_not_null().alias('with_validation'),
             pl.col('subject').str.extract(subject_re, 4).fill_null('').str.replace_many({'A': 'А', 'B': 'Б', 'C': 'С'}).alias('level'),
-            pl.col('subject').str.extract(subject_re, 5).alias('examination_type'),
+            pl.col('subject').str.extract(subject_re, 5).fill_null('-').alias('examination_type'),
         )
     )
 
@@ -763,7 +886,8 @@ def extract_scores_dataframe(input_df: pl.DataFrame, subject_mapping: Optional[d
     * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
     * `level` - currently used only for foreign language subjects,
                 possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
-    * `examination_type` - `З` or `И` - (`Задължителен` или `Избираем`)
+    * `examination_type` - `З`, `И` or `-` - (`Задължителен`, `Избираем` or
+      not applicable for NVO)
     * `people` representing the number of students
     * `score` representing the average score
 

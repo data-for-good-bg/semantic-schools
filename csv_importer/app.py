@@ -50,7 +50,7 @@ def parse_args():
 
     # Subparser for import-nvo
     parser_nvo = subparsers.add_parser('import-nvo', help='Import NVO data')
-    parser_nvo.add_argument('--csv', type=str, required=True, help='Path to the CSV file')
+    parser_nvo.add_argument('--path', type=str, required=True, help='Path to the CSV or JSON file')
     parser_nvo.add_argument('--year', type=int, required=True, help='Year')
     parser_nvo.add_argument('--grade', type=int, required=True, help='Grade')
     parser_nvo.add_argument('--to-import', type=str, nargs='*', default=default_csv_to_import, help=help_csv_to_import)
@@ -114,7 +114,7 @@ def main():
     if args.command == 'import-dzi':
         import_file(args.path, 'dzi', 12, args.year, args.month, args.to_import)
     elif args.command == 'import-nvo':
-        import_file(args.csv, 'nvo', args.grade, args.year, args.month, args.to_import)
+        import_file(args.path, 'nvo', args.grade, args.year, 'june', args.to_import)
     elif args.command == 'init-db':
         init_db()
     elif args.command == 'list-examinations':

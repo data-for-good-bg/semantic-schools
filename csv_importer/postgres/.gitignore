@@ -1,3 +1,4 @@
 pgdata/
+dumps/
 *.dump
 *.tar
