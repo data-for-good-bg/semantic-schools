@@ -61,7 +61,7 @@ def get_app_py_command(filepath: str, examination_type: str, year: int, grade: i
     dry_run_param = '' if not dry_run else ' -n'
     verbose_param = '' if not verbose else ' -v'
 
-    return f'./app.py {import_cmd} --csv {filepath} --year {year}{grade_param}{dry_run_param}{verbose_param}'
+    return f'./app.py {import_cmd} --path {filepath} --year {year}{grade_param}{dry_run_param}{verbose_param}'
 
 
 TRUE_VALUES = {'true', 't', 'yes', 'y', '1'}
@@ -125,8 +125,8 @@ def generate_for_airflow(args):
 
 
 def generate_for_app_py(args):
-    dzi_re = 'dzi-([0-9]{4})-.*.csv'
-    nvo_re = 'nvo-([0-9]+)-([0-9]{4})-.*.csv'
+    dzi_re = 'dzi-([0-9]{4})-.*.(csv|json)'
+    nvo_re = 'nvo-([0-9]+)-([0-9]{4})-.*.(csv|json)'
     for item in os.listdir(args.local_csv_dir):
         filepath = os.path.join(args.local_csv_dir, item)
 

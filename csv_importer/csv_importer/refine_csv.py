@@ -12,17 +12,21 @@ dev use case - it calls all main functions on the provided CSV file.
 """
 
 import pandas as pd
+import polars as pl
 import sys
 import logging
 import os
 import re
+import json
 
 from io import StringIO
+from typing import Optional
 
 
 from .runtime import getLogger
 from .db_manage import load_subject_abbr_map
-from .models import SubjectItem
+from .db_models import EXAM_TYPE_MANDATORY, EXAM_TYPE_ELECTIVE, EXAM_TYPE_NOT_APPLICABLE
+from .models import SubjectItem, FOREIGN_COUNTRY, get_default_subjects
 
 
 logger = getLogger(__name__)
@@ -77,6 +81,14 @@ SUBJECTS_TO_REMOVE = ['2дзи', 'общо']
 # subject name component and attribute name component in such column names.
 SBJ_IDX = 0
 ATTR_IDX = 1
+
+C_SCHOOL_ID = 'school_admin_id'
+C_SCHOOL_NAME = 'school'
+C_REGION = 'region'
+C_MUN = 'municipality'
+C_PLACE = 'place'
+C_PEOPLE = 'people'
+C_SCORE = 'score'
 
 
 def refine_original_col_name(value: str) -> str:
@@ -191,15 +203,787 @@ def infer_max_possible_nvo_score(data: pd.DataFrame) -> float:
     return 100.00
 
 
+_SCHOOL_HEADER_NAMES = (
+    'Област', 'Регион', 'Община', 'Населено място', 'Населено  място',
+    'Училище', 'Код по Админ', 'Код по НЕИСПУО', 'Код',
+)
+
+# lowercased variant for case-insensitive matching (some files use
+# 'Код по АДМИН', 'КОД ПО НЕИСПУО', etc.)
+_SCHOOL_HEADER_NAMES_LOWER = {h.lower() for h in _SCHOOL_HEADER_NAMES}
+
+
+def _is_school_header(value: str) -> bool:
+    return ' '.join(value.split()).lower() in _SCHOOL_HEADER_NAMES_LOWER
+
+
+def _count_header_rows(raw_data: list) -> int:
+    """
+    Counts the header rows at the beginning of the raw json data.
+    The first row is always a header row. Each following row in which all
+    school columns (Област, Община, ...) are empty is also a header row -
+    such rows carry the subject options (examination type/level, metric)
+    in files like dzi-2023, while real data rows always have the school
+    columns filled. Counting stops at the first data row.
+    """
+    header = raw_data[0]
+    school_idx = [i for i, h in enumerate(header) if _is_school_header(str(h))]
+    if not school_idx:
+        return 1
+    count = 1
+    for row in raw_data[1:]:
+        if all(not str(row[i]).strip() for i in school_idx):
+            count += 1
+        else:
+            break
+    return count
+
+
+def _flatten_multirow_header(raw_data: list) -> list:
+    """
+    Merges the three header rows of files like dzi-2023 into a single
+    header row with column names in the format used by the newer files:
+    'Бр. БЕЛ(ООП) З', 'Ср.усп. АЕ(ПП) B1-З', ...
+    The two metadata rows are removed from the data.
+    """
+    header, type_row, metric_row, *rows = raw_data
+    subjects = fill_empty_cells_from_previous([h.replace('\n', ' ') for h in header])
+    types = fill_empty_cells_from_previous([str(v) for v in type_row])
+    metrics = [str(v) for v in metric_row]
+    new_header = [
+        f'{metric} {subject} {exam_type}'.strip() if metric in ('Бр.', 'Ср.усп.') else subject
+        for subject, exam_type, metric in zip(subjects, types, metrics)
+    ]
+    return [new_header, *rows]
+
+
+def _flatten_two_row_header(raw_data: list) -> list:
+    """
+    Merges the two header rows of files like dzi-2021 into a single header
+    row. In such files the first header row contains the generic metric
+    names 'Брой' (count) and 'Ср.успех' (average score) repeated for each
+    subject, while the second row carries the subject abbreviation of each
+    column. The result uses the canonical column names:
+    'Бр. БЕЛ З', 'Ср.усп. БЕЛ З', ...
+    Columns whose subject is not a known examination subject (e.g. the
+    '2ДЗИ' and 'общо' totals) are dropped together with their data.
+    """
+    header, subject_row, *rows = raw_data
+    metric_map = {'Брой': 'Бр.', 'Ср.успех': 'Ср.усп.'}
+    # older NVO files use 'Явили се' / 'Ср. успех в точки' as the generic
+    # metric names
+    nvo_metric_map = {'Явили се': 'Бр.', 'Ср. успех в точки': 'Ср.усп.'}
+    all_metric_map = {**metric_map, **nvo_metric_map}
+    known_subjects = {
+        raw_str
+        for item in get_default_subjects()
+        for raw_str in item.raw_strings()
+    }
+    # in some files (e.g. nvo-4-2023) the first row carries the subjects and
+    # the second the metrics - detect which is which
+    header_is_metric = any(
+        str(c).replace('\n', ' ').strip() in all_metric_map for c in header
+    )
+    if header_is_metric:
+        metric_row, subj_row = header, subject_row
+    else:
+        metric_row, subj_row = subject_row, header
+    # empty subject cells take the value of the preceding cell (paired
+    # columns share one subject name)
+    subj_row = fill_empty_cells_from_previous([str(c) for c in subj_row])
+    new_header = []
+    keep_idx = []
+    for i, (metric, subject) in enumerate(zip(metric_row, subj_row)):
+        metric = str(metric).replace('\n', ' ').strip()
+        subject = str(subject).replace('\n', ' ').strip()
+        # school column names may be in either of the two rows
+        school_name = metric if _is_school_header(metric) else (
+            subject if _is_school_header(subject) else None
+        )
+        if school_name is not None:
+            new_header.append(school_name)
+            keep_idx.append(i)
+        elif metric in metric_map and subject.lower() in known_subjects:
+            new_header.append(f'{metric_map[metric]} {subject} З')
+            keep_idx.append(i)
+        elif metric in nvo_metric_map:
+            # NVO: no examination type - leave the suffix off, it defaults
+            # to '-' downstream
+            new_header.append(f'{nvo_metric_map[metric]} {subject}')
+            keep_idx.append(i)
+    new_rows = [[row[i] for i in keep_idx] for row in rows]
+    return [new_header, *new_rows]
+
+
+# legacy subject-first column names (dzi-2017..2019): the metric comes
+# last ('БЕЛ Брой', 'БЕЛ Ср.успех', 'БЕЛ Бр.', 'БЕЛ Ср.Усп') - mapped to
+# the canonical metric names
+_LEGACY_METRIC_MAP = {
+    'брой': 'Бр.',
+    'бр.': 'Бр.',
+    'ср.успех': 'Ср.усп.',
+    'ср.усп.': 'Ср.усп.',
+    'ср.усп': 'Ср.усп.',
+}
+
+
+def _normalize_subject_column_name(name: str) -> str:
+    """
+    Normalizes subject column names to the canonical metric-first form
+    'Бр. БЕЛ(ООП) З', 'Ср.усп. АЕ(ПП) B1-З', ...
+
+    Handles two legacy variants:
+    * dzi-2017..2019 subject-first names: 'БЕЛ Брой' -> 'Бр. БЕЛ З',
+      'БЕЛ Ср.успех' / 'БЕЛ Ср.Усп' -> 'Ср.усп. БЕЛ З'
+      (these files are always the mandatory 'З' session)
+    * dzi-2022 metric-first names with inconsistent spacing:
+      'Ср.усп. ИТ(ПП)З' -> 'Ср.усп. ИТ(ПП) З', 'Бр. ФЕ(ПП)  B2-З' ->
+      'Бр. ФЕ(ПП) B2-З'
+
+    Non-subject columns are returned unchanged.
+    """
+    legacy = re.match(
+        r'^(.+?)[ ]?(' + '|'.join(_LEGACY_METRIC_MAP) + r')$',
+        name,
+        re.IGNORECASE,
+    )
+    if legacy:
+        subject = legacy.group(1)
+        # aggregated non-subject columns (2ДЗИ, общо) are left unchanged,
+        # so that they are not picked up as subject columns downstream
+        if subject.lower() in SUBJECTS_TO_REMOVE:
+            return name
+        metric = _LEGACY_METRIC_MAP[legacy.group(2).lower()]
+        return f'{metric} {subject} З'
+
+    if not (name.startswith('Бр.') or name.startswith('Ср.усп.')):
+        return name
+    # collapse runs of spaces into a single space
+    name = re.sub(r' +', ' ', name)
+    # ensure a single space before the trailing examination type (З/И),
+    # but keep the level prefix intact ('B2-З' must not become 'B2- З')
+    return re.sub(r'(?<![ -])(З|И)$', r' \1', name)
+
+
+# Latin characters that look like Cyrillic ones appear in some older NVO
+# files (e.g. 'Явили се MAT' in nvo-7-2019) - transliterate them so the
+# subject resolves to the Cyrillic abbreviation
+_LATIN_TO_CYRILLIC = str.maketrans({
+    'A': 'А', 'B': 'Б', 'C': 'С', 'E': 'Е', 'M': 'М', 'O': 'О', 'P': 'Р',
+    'T': 'Т', 'X': 'Х',
+})
+
+
+def _clean_nvo_subject(subject: str) -> str:
+    """
+    Cleans a raw NVO subject token extracted from a column name:
+    strips parenthetical annotations (e.g. '(мах 100 т)') and transliterates
+    Latin lookalike characters to Cyrillic ('MAT' -> 'МАТ').
+    """
+    subject = re.sub(r'\s*\(.*?\)\s*', ' ', subject).strip()
+    return subject.upper().translate(_LATIN_TO_CYRILLIC)
+
+
+def _nvo_subject_col_to_canonical(value: str) -> str:
+    """
+    Converts a single NVO subject column name to the canonical DZI-style
+    format so that downstream processing works unchanged for both NVO and
+    DZI json files:
+
+    * 'БЕЛ Явили се'           -> 'Бр. БЕЛ'      (newer NVO: subject first)
+    * 'БЕЛ Ср. успех в точки'  -> 'Ср.усп. БЕЛ'
+    * 'МАТ  Ср. успех в точки' -> 'Ср.усп. МАТ'  (extra whitespace handled)
+    * 'Явили се БЕЛ'           -> 'Бр. БЕЛ'      (older NVO: metric first)
+    * 'Ср. успех в точки МАТ'  -> 'Ср.усп. МАТ'
+
+    No examination-type suffix is added: З/И only applies to DZI, and for
+    NVO the examination_type defaults to 'Неприложим' in
+    _expand_subject_column_in_score_dataframe when the regex group does
+    not match.
+
+    Returns the input unchanged if it does not look like an NVO subject
+    column (e.g. school columns or already-canonical DZI columns).
+    """
+    # collapse any runs of whitespace (nvo-4 files have 'МАТ  Ср. успех...')
+    collapsed = ' '.join(value.split())
+    lower = collapsed.lower()
+
+    # subject-first: 'БЕЛ Явили се' / 'БЕЛ Ср. успех в точки'
+    if lower.endswith('явили се'):
+        subject = _clean_nvo_subject(collapsed[: -len(' явили се')])
+        return f'Бр. {subject}'
+    if 'ср. успех' in lower and not lower.startswith('ср. успех'):
+        subject = _clean_nvo_subject(collapsed[: lower.index('ср. успех')])
+        return f'Ср.усп. {subject}'
+
+    # metric-first: 'Явили се БЕЛ' / 'Ср. успех в точки МАТ'
+    if lower.startswith('явили се'):
+        subject = _clean_nvo_subject(collapsed[len('явили се'):])
+        return f'Бр. {subject}'
+    if lower.startswith('ср. успех'):
+        subject = _clean_nvo_subject(collapsed[lower.index('в точки') + len('в точки'):])
+        return f'Ср.усп. {subject}'
+
+    return value
+
+
+def _normalize_nvo_subject_columns(header: list[str]) -> list[str]:
+    """
+    Applies _nvo_subject_col_to_canonical to every header cell. School
+    columns and already-canonical DZI columns are left unchanged.
+    """
+    return [_nvo_subject_col_to_canonical(h) for h in header]
+
+
+def load_json_to_dataframe(input_file: str) -> pl.DataFrame:
+    """
+    Loads an input file as json into a polars dataframe.
+    The first line is treated as column names.
+    Files with two or three header rows (e.g. dzi-2021, dzi-2023) are
+    flattened to a single header row first. Any other number of header
+    rows besides one, two and three is rejected with an error.
+    """
+    with open(input_file, 'rt') as f:
+        raw_data = json.load(f)
+
+    # some files (e.g. dzi-2021) contain a BOM character inside the first
+    # header cell, dzi-2019 additionally wraps it in double quotes
+    # ('﻿"﻿Област"') - remove both
+    for row in raw_data:
+        for i, h in enumerate(row):
+            if isinstance(h, str):
+                row[i] = h.replace('\ufeff', '').replace('"', '').replace('\xa0', ' ')
+
+    # some older NVO files start with one or more preamble rows (titles like
+    # 'Резултати по училища...' or 'Максимален бал') before the real header
+    # row - skip everything up to and including the last row before the one
+    # that starts with Област/Регион
+    first_header_idx = next(
+        (i for i, row in enumerate(raw_data) if any(_is_school_header(str(c)) for c in row)),
+        0,
+    )
+    raw_data = raw_data[first_header_idx:]
+
+    header_rows_count = _count_header_rows(raw_data)
+    if header_rows_count == 3:
+        raw_data = _flatten_multirow_header(raw_data)
+    elif header_rows_count == 2:
+        raw_data = _flatten_two_row_header(raw_data)
+    elif header_rows_count != 1:
+        raise ValueError(
+            f'File {input_file} has {header_rows_count} header rows. '
+            'Supported are 1 header row (newer files), 2 header rows '
+            '(e.g. dzi-2021) and 3 header rows (e.g. dzi-2023).'
+        )
+
+    header, *rows = raw_data
+    header = [
+        # the column names in the json file contain newline character, replace it
+        _normalize_subject_column_name(h.replace('\n', ' '))
+        for h in header
+    ]
+    # NVO json files use 'БЕЛ Явили се' / 'БЕЛ Ср. успех в точки' column
+    # names - convert them to the canonical 'Бр. БЕЛ З' / 'Ср.усп. БЕЛ З'
+    # format so that the downstream score extraction works unchanged
+    header = _normalize_nvo_subject_columns(header)
+
+    raw_data = pl.DataFrame(rows, schema=header, orient="row")
+
+    return _refine_data(raw_data)
+
+
+def _rename_school_columns(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Renames the columns for region, municipality, place (city/village),
+    and school name and school id from Bulgarian to English.
+    """
+
+    mapping = {
+        'област': C_REGION,
+        'регион': C_REGION,
+
+        'община': C_MUN,
+
+        'населено място': C_PLACE,
+
+        'училище': C_SCHOOL_NAME,
+
+        'код по неиспуо': C_SCHOOL_ID,
+        'код по админ': C_SCHOOL_ID,
+        'код': C_SCHOOL_ID,
+    }
+
+    # match case-insensitively and whitespace-insensitively (some files use
+    # 'Код по АДМИН', 'Населено  място', etc.)
+    existing_mapping = {
+        col: mapping[' '.join(col.split()).lower()] for col in input_df.columns
+        if ' '.join(col.split()).lower() in mapping
+    }
+    result = input_df.rename(existing_mapping)
+
+    expected_columns = set([C_REGION, C_MUN, C_PLACE, C_SCHOOL_NAME, C_SCHOOL_ID])
+
+    not_found_columns = expected_columns - set(result.columns)
+    if not_found_columns:
+        raise RuntimeError((
+            'The input dataframe is expected to contain columns in Bulgarian'
+            ' which will be translated to English. For the following '
+            f' columns were not found Bulgarian matchings: {not_found_columns}'
+        ))
+
+    return result
+
+
+def _fill_empty_mun_and_place(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Some of the input files contain results not for a school, but for РУО -
+    Регионално управление на образованието.
+    These lines could have empty municipality and place columns.
+    This function fills them with the value of the region or municipality.
+    """
+
+    # fill empty municipality from region
+    mun_filled = input_df.with_columns(
+        pl.when(pl.col(C_MUN).is_null() | (pl.col(C_MUN).cast(pl.String).str.strip_chars() == ''))
+        .then(pl.col(C_REGION))
+        .otherwise(pl.col(C_MUN))
+        .alias(C_MUN)
+    )
+
+    # fill empty place from municipality
+    place_filled = mun_filled.with_columns(
+        pl.when(pl.col(C_PLACE).is_null() | (pl.col(C_PLACE).cast(pl.String).str.strip_chars() == ''))
+        .then(pl.col(C_MUN))
+        .otherwise(pl.col(C_PLACE))
+        .alias(C_PLACE)
+    )
+
+    return place_filled
+
+
+def _validate_non_empty_columns(input_df: pl.DataFrame) -> None:
+    """
+    Validates that certain columns are non-empty.
+    Raises RuntimeError listing the offending columns otherwise.
+    """
+    samples: list[str] = []
+    for col in (C_REGION, C_MUN, C_PLACE, C_SCHOOL_ID, C_SCHOOL_NAME):
+        is_empty = (
+            pl.col(col).is_null()
+            | (pl.col(col).cast(pl.String).str.strip_chars() == '')
+        )
+        filtered_df = input_df.filter(is_empty)
+        if filtered_df.height > 0:
+            samples.append(f'Column {col} is empty in some rows, samples are: {filtered_df.head()}')
+
+    if samples:
+        samples_str = '\n'.join(samples)
+        raise RuntimeError(
+            'The input dataframe is expected to contain non-empty values in '
+            'the region, municipality and place columns, but empty values '
+            f'were found in, check this: \n {samples_str}'
+        )
+
+
+def _fill_school_id_special_cases(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    In the DZI CSV for 2017 there are results for two РУО without school_admin_id
+    This function fills the school_admin_id, because we know it from other years.
+
+    РУО Велико Търново id is 3400
+    РУО Пазарджик id is 1300
+    """
+    school_id_missing = (
+        pl.col(C_SCHOOL_ID).is_null()
+        | (pl.col(C_SCHOOL_ID).cast(pl.String).str.strip_chars() == '')
+    )
+
+    return input_df.with_columns(
+        pl.when(school_id_missing & (pl.col(C_PLACE) == 'Велико Търново'))
+        .then(pl.lit('3400'))
+        .when(school_id_missing & (pl.col(C_PLACE) == 'Пазарджик'))
+        .then(pl.lit('1300'))
+        .otherwise(pl.col(C_SCHOOL_ID))
+        .alias(C_SCHOOL_ID)
+    )
+
+
+def _unify_foreign_region(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    There are rows which are for region Чужбина, which in different files
+    is written in different way.
+    This function unifies all its possible values in the columns region and
+    municipality.
+    """
+    return input_df.with_columns([
+        pl.when(pl.col(col).cast(pl.String).str.to_lowercase().str.contains('чужбина'))
+        .then(pl.lit(FOREIGN_COUNTRY))
+        .otherwise(pl.col(col))
+        .str.to_titlecase()
+        .alias(col)
+        for col in (C_REGION, C_MUN)
+    ])
+
+
+def _beautify_place_column(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Formats the place column in a standard way:
+    * values like ГР.СОФИЯ,КВ.ГОРНА БАНЯ are reduced to the city part
+    * values with a prefix like 'гр.'/'с.' are formatted as 'гр. София'
+    * all other values get only their first letter upper-cased
+    """
+    # values like ГР.СОФИЯ,КВ.ГОРНА БАНЯ -> keep only the city part
+    place = pl.col(C_PLACE).cast(pl.String).str.split(',').list.first()
+
+    # split `гр.София` or `с.Баня` into `гр`, `София` or `с`, `Баня`
+    parts = place.str.split('.')
+
+    # ensure prefix is always lowercased
+    prefix_part = parts.list.first().str.strip_chars().str.to_lowercase()
+
+    # make the name part title-case (TITLE CASE -> "Title Case")
+    name_part = parts.list.get(1).str.strip_chars().str.to_titlecase()
+
+    # make the name-only case also title-case
+    name_only = place.str.strip_chars().str.to_titlecase()
+
+    return input_df.with_columns(
+        pl.when(place.str.contains('.', literal=True))
+        .then(prefix_part + pl.lit('. ') + name_part)
+        .otherwise(name_only)
+        .alias(C_PLACE)
+    )
+
+
+def _normalize_school_id(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    Some files (e.g. dzi-2021) contain whitespace inside the school
+    administrative id ('102 015') - remove it.
+    """
+    return input_df.with_columns(
+        pl.col(C_SCHOOL_ID).cast(pl.String).str.replace_all(r'\s', '').alias(C_SCHOOL_ID)
+    )
+
+
+def _refine_data(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    The input_df is assumed to be the raw dataframe after the raw json was
+    loaded.
+    The function take cares to do different column renamings, data formatting
+    which make later data processing easier.
+    """
+
+    input_df = _rename_school_columns(input_df)
+    input_df = _normalize_school_id(input_df)
+    input_df = _fill_empty_mun_and_place(input_df)
+    input_df = _fill_school_id_special_cases(input_df)
+    input_df = _unify_foreign_region(input_df)
+    input_df = _beautify_place_column(input_df)
+
+    _validate_non_empty_columns(input_df)
+
+    return input_df
+
+
+def _extract_long_scores_dataframe(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    The input dataframe is assumed to be the one after refining the raw data
+    loaded from json/csv.
+    It should be with C_SCHOOL_ID column and to be in
+    the "wide" form, where there's a pair of columns for each subject - one
+    for the number of attended students and one for the average score.
+
+    There's an exception: the August-September DZI session does not contain
+    column for the number of students.
+
+    The result dataframe structure will be in the following "long" form:
+    * column `subject` containing the subject with all possible attributes,
+      examples are БЕЛ(ООП)-З, АЕ-(ПП)-B1-З, ..
+    * column `people` representing the number of students; it will be always
+      zero for the August-September DZI sessions
+    * column `score` representing the average score
+    """
+
+    columns = [
+        c
+        for c in input_df.columns
+        if c == C_SCHOOL_ID or c.startswith('Бр.') or c.startswith('Ср.усп.')
+    ]
+
+    scores_data_wide = (
+        input_df
+        .select(columns)
+    )
+
+    result = (
+        # unpivot the data to structure where there's row (`school_admin_id`, `col`, `value`)
+        # for each `Бр....` or `Ср.Усп...` column
+        scores_data_wide.unpivot(
+            index=C_SCHOOL_ID,
+            on=[c for c in scores_data_wide.columns if c != C_SCHOOL_ID],
+            variable_name='col',
+            value_name='value',
+        )
+        # add columns `metric` and `subject` to each row, extract their from
+        # the value of column `col` with regex
+        # `Бр._БЕЛ(ООП)_З` will become (metric=`Бр.`, subject=`БЕЛ(ООП)_З`)
+        # `Ср.усп._ГИ(ПП)_З` will become (metric=`Ср.усп.`, subject=`ГИ(ПП)_З`)
+        .with_columns(
+            pl.col('col').str.extract(r'^(Бр.|Ср.усп.)[ ]*(.*)$', 1).alias('metric'),
+            pl.col('col').str.extract(r'^(Бр.|Ср.усп.)[ ]*(.*)$', 2).alias('subject'),
+        )
+        # pivot the data to dataframe with rows (`school_admin_id`, `subject`, `Бр.`, `Ср.Усп.`)
+        .pivot(values='value', index=[C_SCHOOL_ID, 'subject'], on="metric")
+    )
+
+    # when the input data contains no columns starting with `Бр.` the pivot
+    # above does not produce a `Бр.` column - in that case no people attended
+    # the examinations, so the result gets a `people` column with value 0
+    rename_map = {
+        'Бр.': C_PEOPLE,
+        'Ср.усп.': C_SCORE,
+    }
+    result = result.rename({
+        metric: name for metric, name in rename_map.items() if metric in result.columns
+    })
+
+    # older files (e.g. dzi-2022) use comma as decimal separator in the
+    # score values ('3,09') - normalize to dot ('3.09')
+    if C_SCORE in result.columns:
+        result = result.with_columns(
+            pl.col(C_SCORE).str.replace(',', '.', literal=True).alias(C_SCORE)
+        )
+
+    # fill in C_PEOPLE column for the August-September DZI sessions when
+    # there's no information for the number of students
+    if C_PEOPLE not in result.columns:
+        result = result.with_columns(pl.lit('').alias(C_PEOPLE))
+
+    result = result.with_columns(
+        pl.when(pl.col(C_PEOPLE).str.strip_chars().is_in(['', '-']))
+        .then(pl.lit(0))
+        .otherwise(pl.col(C_PEOPLE))
+        .cast(pl.Int64, strict=True)
+        .alias(C_PEOPLE)
+    )
+
+    return result
+
+
+def _expand_subject_column_in_score_dataframe(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    The input dataframe structure should be:
+    * column `school_admin_id`
+    * column `subject` containing the subject with all possible options
+    * column `people` representing the number of students
+    * column `score` representing the average score
+
+    The function takes the `subject` column and expands it in the following
+    columns:
+    * `subject` - the abbreviation of the subject - МАТ, БЕЛ, АЕ, ФА, ....
+    * `preparation_type` - `ООП` or `ПП` (`Общообразователна подготовка` или `Профилирана подготовка`)
+    * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
+    * `level` - currently used only for foreign language subjects,
+                possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
+    * `examination_type` - `Задължителен`, `Избираем` or `Неприложим`
+      (not applicable for NVO)
+
+    These columns are extracted from the value of the `subject` column which
+    carries the additional classification values.
+    """
+    rows_with_empty_subject = input_df.filter(
+        pl.col('subject').is_null() | (pl.col('subject').cast(pl.String).str.strip_chars() == '')
+    )
+    if rows_with_empty_subject.height > 0:
+        raise ValueError(
+            'The subject column contains null or empty values. '
+            f'Sample rows: {rows_with_empty_subject.head(5)}'
+        )
+
+
+    # This regex matches the following values:
+    # * БЕЛ(ООП) З -> (БЕЛ, ООП, false, none, Задължителен)
+    # * ФЕ(ПП) B1-З -> (ФЕ, ПП, false, Б1, Задължителен)
+    # * ХООС(ПП) З -> (ХООС, ПП, false, none, Задължителен)
+    # * ДИППК-Д.Пр З -> (ДИППК-Д.Пр, none, false, none, Задължителен)
+    # * Пр(ПП)-В И -> (Пр, ПП, true, none, Избираем)
+    # * БЕЛ -> (БЕЛ, none, false, none, None)  (NVO without suffix;
+    #   examination_type defaults to 'Неприложим' via fill_null below)
+    # The trailing ' (level-)?(З|И)' is optional so that NVO subjects
+    # without an examination-type suffix still parse.
+    # Using non-capturing groups where if don't need it in the result groups,
+    # this way the groups of interest are with sequential indexes.
+    subject_re = r'^([А-Яа-я-\.]+)[ ]*(?:\((ПП|ООП)\))?(?:-(В))?(?: (?:([ABC][12](?:\.[12])?)-)?(З|И))?$'
+
+    subject_match = pl.col('subject').str.extract(subject_re, 1)
+    subject_expr = (
+        pl.when(subject_match.is_null())
+        .then(pl.lit('ERR ') + pl.col('subject'))
+        .otherwise(subject_match)
+    )
+
+    result = (
+        input_df.with_columns(
+            subject_expr.alias('subject'),
+            pl.col('subject').str.extract(subject_re, 2).fill_null('-').alias('preparation_type'),
+            pl.col('subject').str.extract(subject_re, 3).is_not_null().alias('with_validation'),
+            pl.col('subject').str.extract(subject_re, 4).fill_null('').str.replace_many({'A': 'А', 'B': 'Б', 'C': 'С'}).alias('level'),
+            pl.col('subject').str.extract(subject_re, 5)
+            .str.replace_many({'З': EXAM_TYPE_MANDATORY, 'И': EXAM_TYPE_ELECTIVE})
+            .fill_null(EXAM_TYPE_NOT_APPLICABLE).alias('examination_type'),
+        )
+    )
+
+    rows_with_err = result.filter(pl.col('subject').str.starts_with('ERR '))
+    if rows_with_err.height > 0:
+        raise ValueError(
+            'Cannot parse subject for the following rows. '
+            f'Sample rows: {rows_with_err.head(5)}'
+        )
+
+    return result
+
+
+def _map_subjects(input_df: pl.DataFrame, subject_mapping: dict[str, SubjectItem]) -> pl.DataFrame:
+    """
+    The input dataframe should have a `subject` column which contains only subject
+    abbreviation (no other subject attributes).
+    The subject_mapping represents mapping between all known subject abbreviations
+    and the corresponding subject (SubjectItem object).
+
+    The function will first check if the input dataframe contains a subject
+    abbreviation which is not found in the subject_mapping and will raise
+    a ValueError in this case. It will also raise a ValueError if the
+    `subject` column contains null or empty values.
+
+    After that the function will map the subject abbreviation to the corresponding
+    SubjectItem.id.
+    """
+    # the keys of subject_mapping are lowercased abbreviations, while the
+    # values in the `subject` column keep their original case
+    unique_subjects = input_df.get_column('subject').unique().to_list()
+
+    unknown_subjects = sorted(s for s in unique_subjects if s.lower() not in subject_mapping)
+    if unknown_subjects:
+        raise ValueError(f'Cannot find subjects for abbreviations {unknown_subjects}.')
+
+    abbr_to_id = {abbr: item.id for abbr, item in subject_mapping.items()}
+    return input_df.with_columns(
+        pl.col('subject')
+        .str.to_lowercase()
+        .replace_strict(abbr_to_id, return_dtype=pl.String)
+        .alias('subject')
+    )
+
+
+def extract_scores_dataframe(input_df: pl.DataFrame, subject_mapping: Optional[dict[str, SubjectItem]] = None) -> pl.DataFrame:
+    """
+    The input dataframe is assumed to be the one after refining the raw data
+    loaded from json/csv.
+
+    The output dataframe will be in the long form with the following columns:
+
+    * `school_admin_id`
+    * `subject` name of the subject
+    * `preparation_type` - `ООП` or `ПП` (`Общообразователна подготовка` или `Профилирана подготовка`)
+    * `with_validation` - boolean (when В /Cyrillic/ for "Валидация" is matched)
+    * `level` - currently used only for foreign language subjects,
+                possible values (cyrillic chars) `Б1`, `Б1.1`, `Б2`
+    * `examination_type` - `Задължителен`, `Избираем` or `Неприложим`
+      (not applicable for NVO)
+    * `people` representing the number of students
+    * `score` representing the average score
+
+    From the result dataframe will be removed all rows where score and people
+    columns are NaN or zero.
+
+    The function will raise a ValueError exception in case there's subject
+    which cannot be recognized or in case the `subject` column contains
+    null or empty values.
+
+    """
+    if subject_mapping is None:
+        subject_mapping = {}
+        for item in get_default_subjects():
+            for raw_str in item.raw_strings():
+                subject_mapping[raw_str] = item
+
+    scores_data = _extract_long_scores_dataframe(input_df)
+    scores_data = _expand_subject_column_in_score_dataframe(scores_data)
+    scores_data = _map_subjects(scores_data, subject_mapping)
+
+    # remove the rows where both `score` is NaN or zero -
+    # such rows carry no examination information; the cast to float makes
+    # the check work for string values ('0', '4.42') as well
+    score = pl.col(C_SCORE).cast(pl.Float64, strict=False)
+    scores_data = scores_data.filter(
+        ~(
+            (score.is_null() | score.is_nan() | (score == 0))
+        )
+    )
+
+    return scores_data
+
+
+def extract_schools_dataframe(input_df: pl.DataFrame) -> pl.DataFrame:
+    """
+    The input dataframe is assumed to be the one after refining the raw data
+    loaded from json/csv.
+    """
+
+    return input_df.select(
+        C_SCHOOL_ID,
+        C_SCHOOL_NAME,
+        C_REGION,
+        C_MUN,
+        C_PLACE
+    )
+
+
+
+def get_unique_subjects(input_df: pl.DataFrame) -> list[str]:
+    return (
+        input_df.select(
+            pl.col('subject').unique()
+        )
+        .to_series()
+        .sort()
+        .to_list()
+    )
+
+
 def load_csv(file: str) -> StringIO:
-    # using 'utf-8-sig' encoding to handle the BOM csv files provided
-    # by data.egov.bg
-    # Some of the CSV files contain the BOM mark not only at the beginning
-    # of the file, but also inside the first value on the first line.
-    # That's why below we replace the sequence '\ufeff' everywhere.
-    # https://en.wikipedia.org/wiki/Byte_order_mark
-    # https://docs.python.org/3/howto/unicode.html
-    # https://stackoverflow.com/questions/13590749/reading-unicode-file-data-with-bom-chars-in-python
+    '''
+    This function pre-loads the specified file into StringIO and performs
+    some really basic mechanical changes on the contents.
+
+    1. Using 'utf-8-sig' encoding to handle the BOM csv files provided
+        by data.egov.bg
+        Some of the CSV files contain the BOM mark not only at the beginning
+        of the file, but also inside the first value on the first line.
+        That's why below we replace the sequence '\ufeff' everywhere.
+        https://en.wikipedia.org/wiki/Byte_order_mark
+        https://docs.python.org/3/howto/unicode.html
+        https://stackoverflow.com/questions/13590749/reading-unicode-file-data-with-bom-chars-in-python
+
+    2. It also replaces unusual characters which are found in some of the CSV files
+
+    3. Recent CSV files for DZI data contain new-line character in the CSV column names
+       As result the header line of the CSV file is not a single line,
+       it is spread at multiple lines, it looks like this:
+       ```
+        "Област","Община","Населено място","Училище","Код по НЕИСПУО","Бр.
+        БЕЛ(ООП)
+        З","Ср.усп.
+        БЕЛ(ООП)
+        З","Бр.
+        Мат(ПП)
+        З","Ср.усп.
+        Мат(ПП)
+        З",
+       ```
+       This function converts these many lines into a single line.
+    '''
 
     # The first unicode sequence is the BOM mark,
     # The second one is another weird unicode sequence found in a column name.
@@ -214,20 +998,54 @@ def load_csv(file: str) -> StringIO:
     }
 
     result = StringIO()
+
     with open(file, 'rb') as f:
+        # First loop: find and fix only the header line
+        header_buffer = ''
+        header_written = False
+
         for line in f:
-            line = line.decode('utf-8-sig')
+            # Decode and strip line endings
+            line_str = line.decode('utf-8-sig').rstrip('\n\r')
+
+            # Apply character replacements
             for old_v, new_v in to_replace.items():
-                line = line.replace(old_v, new_v)
+                line_str = line_str.replace(old_v, new_v)
 
-            result.write(line)
+            if header_buffer:
+                header_buffer += ' ' + line_str
+            else:
+                header_buffer = line_str
 
+            # Check if header is complete (even number of quotes)
+            if header_buffer.count('"') % 2 == 0:
+                # Then write the header
+                result.write(header_buffer + '\n')
+                header_buffer = ''
+                header_written = True
+
+                # The current line has already been consumed into header_buffer
+                # We need to add the next lines to remaining_lines
+                break
+
+        # If we exited the loop without finding a complete header
+        if not header_written:
+            raise RuntimeError('Failed to parse CSV header line.')
+
+        # Second loop: write all remaining lines with character replacements only
+        for line in f:
+            line_str = line.decode('utf-8-sig')
+            for old_v, new_v in to_replace.items():
+                line_str = line_str.replace(old_v, new_v)
+            result.write(line_str)
+
+    result.seek(0)
     return result
 
 
 def fill_empty_cells_from_previous(input: list[str]) -> list[str]:
     """
-    Takes a list of strings as input and returns another list in which the
+    Takes a list of strings as input and returns another  assert subject_cols_count > 0list in which the
     where empty elements will be filled with the value from the preceding
     element.
 
@@ -560,7 +1378,6 @@ def refine_data(csv_data: StringIO, subject_mapping: dict[str, SubjectItem]) -> 
     # Now we'll re-map subject abbreviations to IDs from Subject table
     # The subject abbreviations are lowercased. The keys in map below loaded
     # with load_subject_abbr_map are also lowercased.
-    # The IDs are uppercased.
     #
     # The loop below:
     # 1. Builds a dictionary with column new->old names.

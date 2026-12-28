@@ -3,9 +3,9 @@ from sqlalchemy import insert, select, update, Table
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Optional
 
-from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP
+from .db_models import Subject, Place, School, Examination, ExaminationScore, EDIT_STAMP, EXAM_TYPE_NOT_APPLICABLE, MONTH_TRANSLATION
 from .runtime import getLogger, is_dry_run, edit_stamp
 
 
@@ -119,33 +119,64 @@ def insert_school(session: Session, place_id: int, school_id: str, school_name: 
     ]))
 
 
-def insert_examination(session: Session, examination_type: str, year: int, grade: int, max_possible_score: float) -> tuple[str, ImportAction]:
-    id = f'{examination_type}-{grade}-{year}'
+def insert_examination(session: Session, examination_type: str, year: int, month: str, grade: int) -> tuple[Optional[int], ImportAction]:
     # a bit hacky way to translate, works only for two types
     translated_type = 'НВО' if examination_type == 'nvo' else 'ДЗИ'
+    translated_month = MONTH_TRANSLATION[month]
 
-
-    action = insert_or_update_object(session, Examination, Examination.c.id, OrderedDict([
-        (Examination.c.id, id),
+    # the id is an autoincremented integer, the session is identified by
+    # the combination of type, year, month and grade_level
+    id_cols = [
+        Examination.c.type,
+        Examination.c.year,
+        Examination.c.month,
+        Examination.c.grade_level,
+    ]
+    values = OrderedDict([
         (Examination.c.type, translated_type),
         (Examination.c.year, year),
+        (Examination.c.month, translated_month),
         (Examination.c.grade_level, grade),
-        (Examination.c.max_possible_score, max_possible_score)
-    ]))
+    ])
 
-    return id, action
+    action = insert_or_update_object(session, Examination, id_cols, values)
+
+    where_filters = [
+        col == values[col]
+        for col in id_cols
+    ]
+    row = session.execute(
+        select(Examination.c.id).where(*where_filters)
+    ).first()
+
+    # in dry run mode nothing is inserted, so no id could be found
+    examination_id = row[0] if row else None
+    return examination_id, action
 
 
-def insert_or_update_score(session: Session, examination_id: str, school_id: str, subject: str, people: int, score: float) -> ImportAction:
+def insert_or_update_score(session: Session, examination_id: int, school_id: str, subject: str, people: int, score: float, examination_type: str = EXAM_TYPE_NOT_APPLICABLE, subject_level: str = '', preparation_type: str = '-', with_validation: bool = False) -> ImportAction:
 
     values = OrderedDict([
         (ExaminationScore.c.examination_id, examination_id),
         (ExaminationScore.c.school_id, school_id),
         (ExaminationScore.c.subject, subject),
+        (ExaminationScore.c.examination_type, examination_type),
+        (ExaminationScore.c.subject_level, subject_level),
+        (ExaminationScore.c.preparation_type, preparation_type),
+        (ExaminationScore.c.with_validation, with_validation),
         (ExaminationScore.c.people, people),
         (ExaminationScore.c.score, score),
     ])
-    id_cols = [ExaminationScore.c.examination_id, ExaminationScore.c.school_id, ExaminationScore.c.subject]
+    # the id columns follow the ix_examination_score_unique unique index
+    id_cols = [
+        ExaminationScore.c.examination_id,
+        ExaminationScore.c.school_id,
+        ExaminationScore.c.subject,
+        ExaminationScore.c.examination_type,
+        ExaminationScore.c.subject_level,
+        ExaminationScore.c.with_validation,
+        ExaminationScore.c.preparation_type,
+    ]
 
     return insert_or_update_object(
         session, ExaminationScore, id_cols, values

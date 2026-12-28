@@ -10,7 +10,7 @@ import sys
 import os
 import argparse
 
-from csv_importer.import_csv import import_file, SUPPORTED_IMPORT_CSV_TYPES
+from csv_importer.import_csv import import_file, SUPPORTED_IMPORT_CSV_TYPES, list_subjects
 from csv_importer.runtime import enable_verbose_logging, enable_dry_run
 from csv_importer.db_manage import list_examinations, delete_examination, init_db
 from csv_importer.db import DEFAULT_DB_URL
@@ -41,15 +41,16 @@ def parse_args():
 
     # Subparser for import-dzi
     parser_dzi = subparsers.add_parser('import-dzi', help='Import DZI data')
-    parser_dzi.add_argument('--csv', type=str, required=True, help='Path to the CSV file')
+    parser_dzi.add_argument('--path', type=str, required=True, help='Path to the CSV or JSON file')
     parser_dzi.add_argument('--year', type=int, required=True, help='Year')
+    parser_dzi.add_argument('--month', type=str, required=True, help='Month')
     parser_dzi.add_argument('--to-import', type=str, nargs='*', default=default_csv_to_import, help=help_csv_to_import)
     parser_dzi.add_argument('-v', '--verbose', action='store_true', help='Enable verbose output')
     parser_dzi.add_argument('-n', '--dry-run', action='store_true', help='Perform a dry run without making changes')
 
     # Subparser for import-nvo
     parser_nvo = subparsers.add_parser('import-nvo', help='Import NVO data')
-    parser_nvo.add_argument('--csv', type=str, required=True, help='Path to the CSV file')
+    parser_nvo.add_argument('--path', type=str, required=True, help='Path to the CSV or JSON file')
     parser_nvo.add_argument('--year', type=int, required=True, help='Year')
     parser_nvo.add_argument('--grade', type=int, required=True, help='Grade')
     parser_nvo.add_argument('--to-import', type=str, nargs='*', default=default_csv_to_import, help=help_csv_to_import)
@@ -79,6 +80,12 @@ def parse_args():
     parser_import_from_wikidata.add_argument('-n', '--dry-run', action='store_true', help='Perform a dry run without making changes')
     parser_import_from_wikidata.add_argument('--to-import', type=str, nargs='*', default=default_wikidata_to_import, help=help_wikidata_to_import)
 
+    # Subparser for list-dzi-subjects
+    parser_list_dzi_subjects = subparsers.add_parser('list-subjects', help='List subjects from a NVO or DZI file')
+    parser_list_dzi_subjects.add_argument('--path', type=str, required=True, help='Path to the NVO or DZI CSV or JSON file')
+    parser_list_dzi_subjects.add_argument('-v', '--verbose', action='store_true', help='Enable verbose output')
+    parser_list_dzi_subjects.add_argument('-n', '--dry-run', action='store_true', help='Perform a dry run without making changes')
+
 
     args = parser.parse_args()
     if 'to_import' in args:
@@ -105,9 +112,9 @@ def main():
         enable_dry_run()
 
     if args.command == 'import-dzi':
-        import_file(args.csv, 'dzi', 12, args.year, args.to_import)
+        import_file(args.path, 'dzi', 12, args.year, args.month, args.to_import)
     elif args.command == 'import-nvo':
-        import_file(args.csv, 'nvo', args.grade, args.year, args.to_import)
+        import_file(args.path, 'nvo', args.grade, args.year, 'june', args.to_import)
     elif args.command == 'init-db':
         init_db()
     elif args.command == 'list-examinations':
@@ -116,6 +123,8 @@ def main():
         delete_examination(args.id)
     elif args.command == 'import-from-wikidata':
         import_from_wikidata(args.to_import)
+    elif args.command == 'list-subjects':
+        list_subjects(args.path)
     else:
         raise RuntimeError(f'Unsupported command: {args.command}')
 
