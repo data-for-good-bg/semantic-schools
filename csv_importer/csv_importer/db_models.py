@@ -112,7 +112,47 @@ School: Table = Table(
     Column('longitude', Longitude),
     Column('latitude', Latitude),
     Column('wikidata_id', WikidataId),
+    # The following columns describe the institution type and funding as
+    # given in the official list of schools and kindergartens (the
+    # "Adresi_DG_Uchilishta" spreadsheet). They are empty for schools
+    # imported from wikidata or NVO/DZI CSV files.
+    Column('institution_type', String(60)),
+    Column('detailed_type', String(100)),
+    Column('funding_type', String(20)),
+    Column('funded_by', String(100)),
     Column(EDIT_STAMP, EditStampType)
+)
+
+
+# Describes one address (building) of a school or kindergarten.
+# A school may have several addresses - the main one and branches
+# (filiali). Each row of the "Adresi_DG_Uchilishta" spreadsheet becomes
+# one record here.
+SchoolAddress: Table = Table(
+    'school_address',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('school_id', ForeignKey('school.id', ondelete='CASCADE'), nullable=False),
+    # "Наименование на адрес на осъществяване на дейността" - e.g.
+    # "Основен адрес", "Филиал 1"
+    Column('name', String(150)),
+    # "Тип на сградата" - учебна сграда, общежитие
+    Column('building_type', String(30)),
+    # "Код от кадастъра"
+    Column('cadastral_code', String(100)),
+    # street address - "Адрес на осъществяване на дейността"
+    Column('address', String(250)),
+    Column('place_id', ForeignKey('place.id'), nullable=False),
+    Column('longitude', Longitude),
+    Column('latitude', Latitude),
+    Column(EDIT_STAMP, EditStampType),
+
+    Index(
+        'ix_school_address_unique',
+        'school_id', 'name', 'address', 'cadastral_code', 'building_type',
+        'longitude', 'latitude',
+        unique=True
+    )
 )
 
 
