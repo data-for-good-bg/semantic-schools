@@ -64,6 +64,11 @@ def try_find_place(session: Session, place_name: str, mun: str, region: str) -> 
     if place_name == 'Карапелит' and mun == 'Добрич':
         mun = 'Добрич-селска'
 
+    # the "Adresi_DG_Uchilishta" spreadsheet uses "Добричка" for the
+    # municipality Добрич-селска
+    if mun.lower() == 'добричка':
+        mun = 'Добрич-селска'
+
     stmt = (
         select(Place.c.id, Place.c.type, Municipality.c.id, Region.c.id).
         select_from(
