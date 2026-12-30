@@ -83,6 +83,8 @@ Then to apply the new migrations on your DB run `alembic upgrade head` again.
 
 - Ask before adding any external dependency.
 - polars is preferred over pandas
+- msgspec[yaml] is used to load and validate the stat schema files in
+  `csv_importer/stat_schemas/`; Excel files are read with polars (openpyxl engine).
 
 
 ## Ignore

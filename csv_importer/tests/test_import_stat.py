@@ -84,14 +84,15 @@ def test_load_schema(tmp_path):
         encoding='utf-8',
     )
     schema = load_schema(str(schema_file))
-    assert schema['name'] == 'test'
-    assert schema['stats'][0]['columns'] == ['O']
+    assert schema.name == 'test'
+    assert schema.stats[0].columns == ['O']
+    assert schema.options.skip_zero_values == 'per_row'  # default
 
 
 def test_load_schema_missing_key(tmp_path):
     schema_file = tmp_path / 'bad.yaml'
     schema_file.write_text('name: test\n', encoding='utf-8')
-    with pytest.raises(ValueError, match='required key'):
+    with pytest.raises(ValueError, match='missing required field'):
         load_schema(str(schema_file))
 
 
@@ -127,12 +128,12 @@ def _write_schema(tmp_path, text):
 
 def test_load_schema_valid(tmp_path):
     schema = load_schema(_write_schema(tmp_path, VALID_SCHEMA))
-    assert schema['stats'][1]['dimensions'][0]['source'] == 'column'
+    assert schema.stats[1].dimensions[0].source == 'column'
 
 
 @pytest.mark.parametrize('override,match', [
-    ('bogus_key: 1\n', 'unknown key'),
-    ('options: {skip_zero_values: sometimes}\n', 'skip_zero_values'),
+    ('bogus_key: 1\n', 'unknown field'),
+    ('options: {skip_zero_values: sometimes}\n', 'Invalid enum value'),
     ('school_id_column: "1C"\n', 'column letter'),
     ('data_start_row: 0\n', 'data_start_row'),
     ("title: {row: 1, school_year_pattern: 'no groups'}\n", 'capture group'),
@@ -146,7 +147,7 @@ def test_load_schema_invalid(tmp_path, override, match):
 
 def test_load_schema_bad_stat_item(tmp_path):
     text = VALID_SCHEMA.replace('columns: [O]', 'columns: [O]\n    bogus: 1')
-    with pytest.raises(ValueError, match='stats\\[1\\].*unknown key|unknown key.*stats\\[1\\]'):
+    with pytest.raises(ValueError, match='unknown field'):
         load_schema(_write_schema(tmp_path, text))
 
 
@@ -154,12 +155,12 @@ def test_load_schema_bad_dimension(tmp_path):
     # header dimension without row
     text = VALID_SCHEMA.replace('{name: grade, source: header, row: 2, merged: true}',
                                 '{name: grade, source: header}')
-    with pytest.raises(ValueError, match='row'):
+    with pytest.raises(ValueError, match='requires `row`'):
         load_schema(_write_schema(tmp_path, text))
     # column dimension without column
     text = VALID_SCHEMA.replace('{name: grade, source: column, column: F}',
                                 '{name: grade, source: column}')
-    with pytest.raises(ValueError, match='column'):
+    with pytest.raises(ValueError, match='requires `column`'):
         load_schema(_write_schema(tmp_path, text))
 
 
@@ -171,4 +172,4 @@ def test_shipped_schemas_validate():
         if f.name == 'REFERENCE_SCHEMA.yaml':
             continue  # contains placeholder values, not meant to be loadable
         schema = load_schema(str(f))
-        assert schema['name']
+        assert schema.name
