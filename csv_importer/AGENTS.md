@@ -82,6 +82,7 @@ Then to apply the new migrations on your DB run `alembic upgrade head` again.
 ## Constraints
 
 - Ask before adding any external dependency.
+- polars is preferred over pandas
 
 
 ## Ignore

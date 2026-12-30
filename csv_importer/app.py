@@ -12,6 +12,7 @@ import argparse
 
 from csv_importer.import_csv import import_file, SUPPORTED_IMPORT_CSV_TYPES, list_subjects
 from csv_importer.import_addresses import import_school_addresses
+from csv_importer.import_stat import import_stat
 from csv_importer.runtime import enable_verbose_logging, enable_dry_run
 from csv_importer.db_manage import list_examinations, delete_examination, init_db
 from csv_importer.db import DEFAULT_DB_URL
@@ -87,6 +88,13 @@ def parse_args():
     parser_import_addresses.add_argument('-v', '--verbose', action='store_true', help='Enable verbose output')
     parser_import_addresses.add_argument('-n', '--dry-run', action='store_true', help='Perform a dry run without making changes')
 
+    # Subparser for importing stats from an xlsx using a YAML schema
+    parser_import_stat = subparsers.add_parser('import-stat', help='Import statistics from an xlsx file into the stat_* tables, driven by a YAML schema (see csv_importer/stat_schemas/)')
+    parser_import_stat.add_argument('--path', type=str, required=True, help='Path to the xlsx file')
+    parser_import_stat.add_argument('--schema', type=str, required=True, help='Path to the YAML schema file')
+    parser_import_stat.add_argument('-v', '--verbose', action='store_true', help='Enable verbose output')
+    parser_import_stat.add_argument('-n', '--dry-run', action='store_true', help='Perform a dry run without making changes')
+
     # Subparser for list-dzi-subjects
     parser_list_dzi_subjects = subparsers.add_parser('list-subjects', help='List subjects from a NVO or DZI file')
     parser_list_dzi_subjects.add_argument('--path', type=str, required=True, help='Path to the NVO or DZI CSV or JSON file')
@@ -132,6 +140,8 @@ def main():
         import_from_wikidata(args.to_import)
     elif args.command == 'import-school-addresses':
         import_school_addresses(args.path)
+    elif args.command == 'import-stat':
+        import_stat(args.path, args.schema)
     elif args.command == 'list-subjects':
         list_subjects(args.path)
     else:

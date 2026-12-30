@@ -111,6 +111,10 @@ def get_default_subjects() -> list[SubjectItem]:
         SubjectItem(id='БЕЛ', abbreviations=[], name='Български език и литература'),
         SubjectItem(id='БЗО', abbreviations=[], name='Биология и здравно образование'),
         SubjectItem(id='ГЕО', abbreviations=['ГИ'], name='География и икономика'),
+        # The following subjects are not part of the NVO/DZI exam lists, they
+        # come from the staffing spreadsheets in
+        # 2026/Spr_Nazn_Shtat.xlsx and 2026/Spr_staf_OOP.xlsx
+        SubjectItem(id='ГО', abbreviations=[], name='Гражданско образование'),
         SubjectItem(id='ДИППК', abbreviations=[], name='Държавен изпит за придобиване на професионална квалификация'),
         SubjectItem(id='ДИППК-п.р', abbreviations=[], name='Държавен изпит за придобиване на професионална квалификация - писмена работа по теория на професията + практика'),
         SubjectItem(id='ДИППК-тест', abbreviations=[], name='Държавен изпит за придобиване на професионална квалификация - писмен тест по теория на професията + практика'),
@@ -123,6 +127,8 @@ def get_default_subjects() -> list[SubjectItem]:
         SubjectItem(id='ИСТ', abbreviations=['ИЦ'], name='История и цивилизация'),
         SubjectItem(id='ИтЕ', abbreviations=[], name='Италиански език'),
         SubjectItem(id='ИТ', abbreviations=[], name='Информационни технологии'),
+        # KM comes from 2026/Spr_staf_OOP.xlsx
+        SubjectItem(id='КМ', abbreviations=[], name='Компютърно моделиране'),
         SubjectItem(id='КитЕ', abbreviations=[], name='Китайски език'),
         SubjectItem(id='КорЕ', abbreviations=[], name='Корейски език'),
         SubjectItem(id='ЛатЕ', abbreviations=[], name='Латински език'),
@@ -131,11 +137,20 @@ def get_default_subjects() -> list[SubjectItem]:
         SubjectItem(id='НЕ', abbreviations=[], name='Немски език'),
         SubjectItem(id='ПЕ', abbreviations=[], name='Португалски език'),
         SubjectItem(id='ПР', abbreviations=[], name='Предприемачество'),
+        # РЗ comes from 2026/Spr_staf_OOP.xlsx
+        SubjectItem(id='РЗ', abbreviations=[], name='Родинознание'),
         SubjectItem(id='РЕ', abbreviations=[], name='Руски език'),
         SubjectItem(id='РуЕ', abbreviations=[], name='Румънски език'),
+        # ТЕХ, ТехПр and ФВС come from the staffing spreadsheets in
+        # 2026/Spr_Nazn_Shtat.xlsx has "Технологии" and
+        # "Физическа култура и спорт", 2026/Spr_staf_OOP.xlsx has
+        # "Технологии и предприемачество" and "Физическо възпитание и спорт"
+        SubjectItem(id='ТЕХ', abbreviations=[], name='Технологии'),
+        SubjectItem(id='ТехПр', abbreviations=[], name='Технологии и предприемачество'),
         SubjectItem(id='ФА', abbreviations=[], name='Физика и астрономия'),
         SubjectItem(id='ФИЛ', abbreviations=[], name='Философия'),
         SubjectItem(id='ФрЕ', abbreviations=['ФЕ'], name='Френски език'),
+        SubjectItem(id='ФВС', abbreviations=[], name='Физическо възпитание и спорт'),
         SubjectItem(id='ХООС', abbreviations=[], name='Химия и опазване на околната среда'),
         SubjectItem(id='ЧО', abbreviations=[], name='Човекът и обществото'),
         SubjectItem(id='ЧП', abbreviations=[], name='Човекът и природата'),

@@ -10,6 +10,7 @@ from .models import SubjectItem, get_default_subjects, FOREIGN_COUNTRY
 from .db import get_db_engine
 from .db_actions import insert_or_update_object
 from .db_models import Examination, ExaminationScore, Subject, Region, Municipality
+from .stat_seed import init_stat_tables
 from .runtime import is_dry_run, getLogger
 
 
@@ -57,6 +58,7 @@ def init_db():
     with Session(db) as session:
         _init_subjects(session)
         _init_region_and_municipality(session)
+        init_stat_tables(session)
         session.commit()
 
 

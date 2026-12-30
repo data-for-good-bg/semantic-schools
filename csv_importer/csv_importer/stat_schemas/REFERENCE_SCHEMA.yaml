@@ -1,0 +1,34 @@
+# Reference for the stat import schemas (used by the `import-stat` command).
+# Copy this file and adapt it when a new spreadsheet shape appears.
+
+name: <unique schema id>
+description: <human-readable description of the file shape>
+
+# The long title row of the spreadsheet. Its text is stored verbatim in
+# stat_snapshot.file_title; the two regexes (one capture group each) are
+# applied to it to fill stat_snapshot.school_year / stat_snapshot.as_of.
+title:
+  row: 1                      # 1-based row number of the title
+  school_year_pattern: 'учебната (\d{4}/\d{4}) година'
+  as_of_pattern: '(\d{2}\.\d{2}\.\d{4})'   # optional
+
+data_start_row: 5             # first 1-based row with data
+school_id_column: C           # Excel column letter with the НЕИСПУО school code
+
+options:
+  # per_cell - a zero value produces no stat_data row
+  # per_row  - zeros are stored, but a row where all values are 0 is skipped (default)
+  # never    - zeros are stored as rows with value 0
+  skip_zero_values: per_row
+
+stats:
+  - stat_type: <id from the stat_type table>
+    dimensions:               # optional; also registered in stat_snapshot_stat_dimension
+      # dimension value taken from a header cell of the same column:
+      - {name: grade, source: header, row: 2, merged: true}
+        # row   - header row to read (1-based)
+        # merged - resolve via the file's merged-cell ranges of that row
+      # dimension value taken from a data cell of each row (raw value is
+      # mapped to the dimension value in code, e.g. випуск digit -> grade label):
+      - {name: grade, source: column, column: F}
+    columns: [O]              # Excel column letters holding this stat's values

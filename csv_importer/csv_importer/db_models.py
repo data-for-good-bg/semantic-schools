@@ -11,7 +11,7 @@ didn't have any knowledge about SQLAlchemy.
 """
 
 from sqlalchemy import (
-    MetaData, Table, Column, Index,
+    MetaData, Table, Column, Index, ForeignKeyConstraint,
     Integer, String, ForeignKey, Numeric, Boolean, text
 )
 
@@ -35,6 +35,14 @@ EDIT_STAMP = 'edit_stamp'
 EXAM_TYPE_MANDATORY = 'Задължителен'
 EXAM_TYPE_ELECTIVE = 'Избираем'
 EXAM_TYPE_NOT_APPLICABLE = 'Неприложим'
+
+# Sentinel value used in the stat dimension columns (stat_data.grade_level,
+# stat_data.stat_subject_id) when the dimension is not applicable to the stat,
+# e.g. school-level stats have no grade or subject. Note this is a different
+# form than EXAM_TYPE_NOT_APPLICABLE ('Неприложим') used for exam scores.
+# A row with this value exists in stat_grade_level and stat_subject,
+# seeded by init-db.
+NOT_APPLICABLE = 'Неприложимо'
 
 # Possible values for examination.month (stored in Bulgarian; the CLI/app
 # input values are the English month names, mapped via MONTH_TRANSLATION)
@@ -239,3 +247,145 @@ Subject: Table = Table(
     Column('abbreviations', String(30)),
     Column(EDIT_STAMP, EditStampType)
 )
+
+
+# ---------------------------------------------------------------------------
+# Statistics tables.
+#
+# These tables store the school statistics imported from the official
+# spreadsheets (see the 2026/ directory and csv_importer/stat_schemas/*.yaml).
+# Each stat_data row is a single measured value: at one point in time
+# (stat_snapshot), about one school, of one stat type, optionally broken
+# down by grade and/or subject. Dimensions that do not apply carry the
+# NOT_APPLICABLE sentinel value.
+# ---------------------------------------------------------------------------
+
+# Point in time / source file of a stats import. The source_file is the
+# basename of the imported spreadsheet; file_title is the long title row
+# of that spreadsheet, stored verbatim.
+StatSnapshot: Table = Table(
+    'stat_snapshot',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('school_year', String(9), nullable=False),   # '2026/2027'
+    Column('as_of', String(20)),                      # e.g. '22.10.2026', nullable
+    Column('source_file', String(200)),
+    Column('file_title', String(1000)),
+    Column(EDIT_STAMP, EditStampType),
+    Index('ix_stat_snapshot_unique', 'school_year', 'source_file', unique=True)
+)
+
+# Vocabulary of stat kinds: 'students', 'classes', 'cdo_groups',
+# 'pedagogical_staff'. Seeded by init-db.
+StatType: Table = Table(
+    'stat_type',
+    Models,
+    Column('id', String(30), primary_key=True),
+    Column('name', String(120)),
+    Column(EDIT_STAMP, EditStampType)
+)
+
+# Vocabulary of stat dimensions: 'grade', 'subject'. The refers_to column
+# documents which lookup table holds the dimension values.
+StatDimension: Table = Table(
+    'stat_dimension',
+    Models,
+    Column('id', String(30), primary_key=True),
+    Column('name', String(120)),
+    Column('refers_to', String(100)),   # 'stat_grade_level.grade_level' / 'stat_subject.id'
+    Column(EDIT_STAMP, EditStampType)
+)
+
+# Grade levels exactly as written in the spreadsheets, e.g. 'I клас',
+# 'XII клас', 'I курс след средно образование'. Seeded by init-db, includes
+# a NOT_APPLICABLE sentinel row.
+StatGradeLevel: Table = Table(
+    'stat_grade_level',
+    Models,
+    Column('grade_level', String(60), primary_key=True),
+    Column(EDIT_STAMP, EditStampType)
+)
+
+# Subjects as used by the stats spreadsheets. subject_id links to the exam
+# subject table where applicable; NULL means the label is a group of
+# subjects (e.g. 'Чужди езици'). Seeded by init-db, includes a
+# NOT_APPLICABLE sentinel row.
+StatSubject: Table = Table(
+    'stat_subject',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('name', String(120), nullable=False),
+    Column('subject_id', ForeignKey('subject.id'), nullable=True),
+    Column(EDIT_STAMP, EditStampType),
+    Index('ix_stat_subject_name', 'name', unique=True)
+)
+
+# Declares which stat types a given snapshot (source file) contains.
+StatSnapshotStat: Table = Table(
+    'stat_snapshot_stat',
+    Models,
+    Column('snapshot_id', ForeignKey('stat_snapshot.id'), primary_key=True),
+    Column('stat_type_id', ForeignKey('stat_type.id'), primary_key=True),
+    Column(EDIT_STAMP, EditStampType)
+)
+
+# Declares which dimensions each stat type has in a given snapshot.
+StatSnapshotStatDimension: Table = Table(
+    'stat_snapshot_stat_dimension',
+    Models,
+    Column('snapshot_id', ForeignKey('stat_snapshot.id'), primary_key=True),
+    Column('stat_type_id', String(30), primary_key=True),
+    Column('dimension_id', ForeignKey('stat_dimension.id'), primary_key=True),
+    ForeignKeyConstraint(
+        ['snapshot_id', 'stat_type_id'],
+        ['stat_snapshot_stat.snapshot_id', 'stat_snapshot_stat.stat_type_id']
+    ),
+    Column(EDIT_STAMP, EditStampType)
+)
+
+# The stats themselves. Core identity: snapshot + school + stat type.
+# grade_level / stat_subject_id are the dimensions; when not applicable
+# they hold the NOT_APPLICABLE sentinel (the columns are NOT NULL).
+StatData: Table = Table(
+    'stat_data',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('snapshot_id', ForeignKey('stat_snapshot.id'), nullable=False),
+    Column('school_id', ForeignKey('school.id', ondelete='CASCADE'), nullable=False),
+    Column('stat_type_id', ForeignKey('stat_type.id'), nullable=False),
+    Column('grade_level', ForeignKey('stat_grade_level.grade_level'), nullable=False),
+    Column('stat_subject_id', ForeignKey('stat_subject.id'), nullable=False),
+    Column('value', Integer, nullable=False),
+    Column(EDIT_STAMP, EditStampType),
+    Index(
+        'ix_stat_data_unique',
+        'snapshot_id', 'school_id', 'stat_type_id', 'grade_level', 'stat_subject_id',
+        unique=True
+    )
+)
+
+
+# SQL definition of the v_stat_snapshot_content view, created by the alembic
+# migration. One row per (snapshot, stat type, dimension): shows which stats
+# each imported file contains and with which dimensions. Kept here so the
+# view definition lives next to the table definitions.
+STAT_SNAPSHOT_CONTENT_VIEW_SQL = """
+CREATE VIEW v_stat_snapshot_content AS
+SELECT sn.id            AS snapshot_id,
+       sn.school_year,
+       sn.as_of,
+       sn.source_file,
+       sn.file_title,
+       st.id            AS stat_type,
+       d.id             AS dimension
+FROM stat_snapshot sn
+JOIN stat_snapshot_stat sss
+  ON sss.snapshot_id = sn.id
+JOIN stat_type st
+  ON st.id = sss.stat_type_id
+LEFT JOIN stat_snapshot_stat_dimension ssd
+  ON ssd.snapshot_id = sss.snapshot_id
+ AND ssd.stat_type_id = sss.stat_type_id
+LEFT JOIN stat_dimension d
+  ON d.id = ssd.dimension_id
+"""

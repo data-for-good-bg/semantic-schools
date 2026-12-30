@@ -1,0 +1,41 @@
+# Schema for 2026/Spr_Br_Paral_Br_Stds_K1_2026.xlsx
+# Schools and kindergartens list: pedagogical staff total, classes and
+# students per grade (I-XII and post-secondary courses I-II), ЦДО groups.
+#
+# Rows 1-4 are the title and the multi-row header; data starts at row 5.
+# Column letters (1-based): C = Код по НЕИСПУО, O = pedagogical staff,
+# P/Q = totals (not imported, derivable from the per-grade columns),
+# R..AS = per-grade pairs (classes, students), AT = Брой групи ЦДО.
+name: spr_br_paral_br_stds
+description: >-
+  Schools and kindergartens list: pedagogical staff total, classes and
+  students per grade, ЦДО groups. Source: Spr_Br_Paral_Br_Stds_K1_2026.xlsx
+
+title:
+  row: 1
+  school_year_pattern: 'учебната (\d{4}/\d{4}) година'
+  as_of_pattern: '(\d{2}\.\d{2}\.\d{4})'
+
+data_start_row: 5
+school_id_column: C
+
+options:
+  skip_zero_values: per_row   # per_cell | per_row | never; default per_row
+
+stats:
+  - stat_type: pedagogical_staff
+    dimensions: []
+    columns: [O]
+  - stat_type: cdo_groups
+    dimensions: []
+    columns: [AT]
+  # per-grade classes: even columns of each merged grade pair in row 2
+  - stat_type: classes
+    dimensions:
+      - {name: grade, source: header, row: 2, merged: true}
+    columns: [R, T, V, X, Z, AB, AD, AF, AH, AJ, AL, AN, AP, AR]
+  # per-grade students: odd columns of each merged grade pair in row 2
+  - stat_type: students
+    dimensions:
+      - {name: grade, source: header, row: 2, merged: true}
+    columns: [S, U, W, Y, AA, AC, AE, AG, AI, AK, AM, AO, AQ, AS]

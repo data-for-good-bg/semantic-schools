@@ -1,0 +1,26 @@
+# Schema for 2026/Spr_Nazn_Shtat.xlsx
+# Pedagogical staff assigned by staff position per subject, per institution.
+#
+# Row 1 is the title, row 2 the header, row 3 column numbers; data starts at
+# row 4. Column D = Код на институция; columns H..AC are the subject columns.
+name: spr_nazn_shtat
+description: >-
+  Pedagogical staff per staff position by subject, per institution.
+  Source: Spr_Nazn_Shtat.xlsx
+
+title:
+  row: 1
+  school_year_pattern: 'учебната (\d{4}/\d{4}) година'
+
+data_start_row: 4
+school_id_column: D
+
+options:
+  skip_zero_values: per_row
+
+stats:
+  - stat_type: pedagogical_staff
+    dimensions:
+      # subject label is the header text of each column in row 2
+      - {name: subject, source: header, row: 2}
+    columns: [H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z, AA, AB, AC]

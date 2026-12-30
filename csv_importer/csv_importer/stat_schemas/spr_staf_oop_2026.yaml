@@ -1,0 +1,32 @@
+# Schema for 2026/Spr_staf_OOP.xlsx
+# Pedagogical staff teaching general-education subjects per institution and
+# grade (випуск).
+#
+# Row 1 is the title, row 2 the header, row 3 column numbers; data starts at
+# row 4. Column D = Код на институция, column F = Випуск (grade digit 1-12,
+# mapped to the grade label in code via GRADE_VALUE_MAP); columns H..AF are
+# the subject columns.
+name: spr_staf_oop
+description: >-
+  Pedagogical staff by subject per institution and grade (випуск).
+  Source: Spr_staf_OOP.xlsx
+
+title:
+  row: 1
+  school_year_pattern: 'учебната (\d{4}/\d{4}) година'
+
+data_start_row: 4
+school_id_column: D
+
+options:
+  skip_zero_values: per_row
+
+stats:
+  - stat_type: pedagogical_staff
+    dimensions:
+      # subject label is the header text of each column in row 2
+      - {name: subject, source: header, row: 2}
+      # grade comes from the Випуск data column (digit, mapped in code)
+      - {name: grade, source: column, column: F}
+    columns: [H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+              AA, AB, AC, AD, AE, AF]

@@ -5,7 +5,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 
-KNOWN_ALEMBIC_VERSION = '4933f67e066d'
+KNOWN_ALEMBIC_VERSION = 'a97bf8f4aab0'
 
 # DEFAULT_DB_URL = 'postgresql://postgres:data-for-good@localhost/eddata2026'
 DEFAULT_DB_URL = 'postgresql://postgres:data-for-good@localhost/eddata'
