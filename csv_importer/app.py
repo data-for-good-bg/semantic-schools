@@ -13,7 +13,8 @@ import argparse
 from csv_importer.import_csv import import_file, SUPPORTED_IMPORT_CSV_TYPES, list_subjects
 from csv_importer.import_addresses import import_school_addresses
 from csv_importer.import_stat import import_stat
-from csv_importer.runtime import enable_verbose_logging, enable_dry_run
+from csv_importer.runtime import enable_verbose_logging, enable_dry_run, is_dry_run
+from csv_importer.db_logging import start_logging_session, stop_logging_session
 from csv_importer.db_manage import list_examinations, delete_examination, init_db
 from csv_importer.db import DEFAULT_DB_URL
 from csv_importer.wikidata import import_from_wikidata, SUPPORTED_IMPORT_WIKIDATA_TYPES
@@ -126,26 +127,34 @@ def main():
     if args.dry_run:
         enable_dry_run()
 
-    if args.command == 'import-dzi':
-        import_file(args.path, 'dzi', 12, args.year, args.month, args.to_import)
-    elif args.command == 'import-nvo':
-        import_file(args.path, 'nvo', args.grade, args.year, 'june', args.to_import)
-    elif args.command == 'init-db':
-        init_db()
-    elif args.command == 'list-examinations':
-        list_examinations()
-    elif args.command == 'delete-examination':
-        delete_examination(args.id)
-    elif args.command == 'import-from-wikidata':
-        import_from_wikidata(args.to_import)
-    elif args.command == 'import-school-addresses':
-        import_school_addresses(args.path)
-    elif args.command == 'import-stat':
-        import_stat(args.path, args.schema)
-    elif args.command == 'list-subjects':
-        list_subjects(args.path)
-    else:
-        raise RuntimeError(f'Unsupported command: {args.command}')
+    # Persist the log records in the DB only for real (non dry-run) executions.
+    if not is_dry_run():
+        command_description = ' '.join(f'{key}={value}' for key, value in vars(args).items())
+        start_logging_session(command_description)
+
+    try:
+        if args.command == 'import-dzi':
+            import_file(args.path, 'dzi', 12, args.year, args.month, args.to_import)
+        elif args.command == 'import-nvo':
+            import_file(args.path, 'nvo', args.grade, args.year, 'june', args.to_import)
+        elif args.command == 'init-db':
+            init_db()
+        elif args.command == 'list-examinations':
+            list_examinations()
+        elif args.command == 'delete-examination':
+            delete_examination(args.id)
+        elif args.command == 'import-from-wikidata':
+            import_from_wikidata(args.to_import)
+        elif args.command == 'import-school-addresses':
+            import_school_addresses(args.path)
+        elif args.command == 'import-stat':
+            import_stat(args.path, args.schema)
+        elif args.command == 'list-subjects':
+            list_subjects(args.path)
+        else:
+            raise RuntimeError(f'Unsupported command: {args.command}')
+    finally:
+        stop_logging_session()
 
 if __name__ == '__main__':
     log_level = logging.DEBUG if os.environ.get('DEBUG', 'no') == 'yes' else logging.INFO

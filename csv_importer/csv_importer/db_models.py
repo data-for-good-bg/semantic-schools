@@ -12,7 +12,7 @@ didn't have any knowledge about SQLAlchemy.
 
 from sqlalchemy import (
     MetaData, Table, Column, Index, ForeignKeyConstraint,
-    Integer, String, ForeignKey, Numeric, Boolean, text
+    Integer, String, ForeignKey, Numeric, Boolean, DateTime, text
 )
 
 Models = MetaData()
@@ -389,3 +389,34 @@ LEFT JOIN stat_snapshot_stat_dimension ssd
 LEFT JOIN stat_dimension d
   ON d.id = ssd.dimension_id
 """
+
+
+# ---------------------------------------------------------------------------
+# Logging tables.
+#
+# These tables store the log records produced by the DB logging handler
+# (csv_importer/db_logging.py). Each run of the CLI app (app.py) that is not
+# a dry run opens one logging_session row; all log records emitted during that
+# run are stored in logging_record, linked to their session. The session row
+# is marked as ended (ended_at) when the run finishes.
+# ---------------------------------------------------------------------------
+
+LoggingSession: Table = Table(
+    'logging_session',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('started_at', DateTime(timezone=True), nullable=False),
+    Column('description', String(2000)),
+    Column('ended_at', DateTime(timezone=True))
+)
+
+LoggingRecord: Table = Table(
+    'logging_record',
+    Models,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('session_id', ForeignKey('logging_session.id', ondelete='CASCADE'), nullable=False),
+    Column('level', String(10), nullable=False),
+    Column('logger_name', String(200), nullable=False),
+    Column('msg', String(4000), nullable=False),
+    Column('timestamp', DateTime(timezone=True), nullable=False)
+)
